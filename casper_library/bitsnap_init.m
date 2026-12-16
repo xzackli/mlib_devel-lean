@@ -39,6 +39,11 @@ end
 
 % get values from the mask
 snap_storage =      get_param(blk, 'snap_storage');
+if strcmp(snap_storage, 'dram')
+    error('casper:SnapshotDRAMUnsupported', ...
+        ['Snapshot "%s" cannot use DRAM storage because this library has no compatible DRAM controller. ' ...
+         'Select BRAM storage.'], blk);
+end
 snap_dram_dimm =    eval(get_param(blk, 'snap_dram_dimm'));
 snap_dram_clock =   eval(get_param(blk, 'snap_dram_clock'));
 snap_nsamples =     eval(get_param(blk, 'snap_nsamples'));

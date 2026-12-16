@@ -45,6 +45,19 @@ if strcmp(gcs, 'casper_library_scopes') == 1
     return
 end
 
+defaults = {'storage', 'bram', 'dram_dimm', '1', 'dram_clock', '200', ...
+  'nsamples', 10, 'data_width', '32',  'offset', 'on', ...
+  'circap', 'on', 'value', 'off', 'ext_arm', 'off', 'ext_circ', 'off', ...
+  'provide_outputs', 'off', 'use_dsp48', 'on'};
+storage = get_var('storage', 'defaults', defaults, varargin{:});
+
+% Check before same_state so saved DRAM configurations also report the error.
+if strcmp(storage, 'dram')
+    error('casper:SnapshotDRAMUnsupported', ...
+        ['Snapshot "%s" cannot use DRAM storage because this library has no compatible DRAM controller. ' ...
+         'Select BRAM storage.'], blk);
+end
+
 % quickly check debug goto tags
 unique_id = hashcode(blk);
 goto_tag_prefix = ['goto_', num2str(unique_id), '_we'];
@@ -67,16 +80,11 @@ else
 end
 
 munge_block(blk, varargin{:});
-defaults = {'storage', 'bram', 'dram_dimm', '1', 'dram_clock', '200', ...
-  'nsamples', 10, 'data_width', '32',  'offset', 'on', ...
-  'circap', 'on', 'value', 'off', 'ext_arm', 'off', 'ext_circ', 'off', ...
-  'provide_outputs', 'off', 'use_dsp48', 'on'};
 if (same_state(blk, 'defaults', defaults, varargin{:})) && (redraw == false)
     return
 end
 clog('snapshot_init: post same_state', 'trace');
 
-storage = get_var('storage', 'defaults', defaults, varargin{:});
 dram_dimm = eval(get_var('dram_dimm', 'defaults', defaults, varargin{:}));
 dram_clock = eval(get_var('dram_clock', 'defaults', defaults, varargin{:}));
 nsamples = get_var('nsamples', 'defaults', defaults, varargin{:});
