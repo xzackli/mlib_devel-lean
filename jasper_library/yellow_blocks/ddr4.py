@@ -1,12 +1,25 @@
 from .yellow_block import YellowBlock
 from constraints import ClockConstraint, ClockGroupConstraint, PortConstraint, RawConstraint
+from yaml_config import DECIMAL_WIDTH
+from decimal import Decimal, InvalidOperation
 from os import path, environ as env
+
+
+def _matches_width(value, expected):
+    text = str(value).strip()
+    try:
+        if text.lstrip('+-').lower().startswith(('0x', '0b')):
+            return int(text, 0) == expected
+        return bool(DECIMAL_WIDTH.fullmatch(text)) and Decimal(text) == expected
+    except (InvalidOperation, ValueError):
+        return False
+
 
 class ddr4(YellowBlock):
     def initialize(self):
         try:
             # MIG's bit width (dqs width, 16-bit * 4 parallel DDR chips)
-            self.ddr_mig_bitwidth = self.platform.conf["ddr4"]["bitwidth"]
+            mig_bitwidth = self.platform.conf["ddr4"]["bitwidth"]
             # TODO supporting other platforms will require more parameters be moved to the
             # the platform's YAML file (e.g., memory part, clock speeds, number of DDR banks)
         except KeyError:
@@ -21,9 +34,16 @@ class ddr4(YellowBlock):
         self.addr_width = 30
         self.bank_id = 0 # only support one "bank" of PL DDR
 
-        self.data_width = self.blk['width']
-        self.dq_dbi_width = (self.ddr_mig_bitwidth // 8)
-        assert (self.data_width//8) == self.ddr_mig_bitwidth, "Simulink and YAML width parameters don't match!"
+        data_width = self.blk['width']
+        if not (_matches_width(data_width, 512) and _matches_width(mig_bitwidth, 64)):
+            raise ValueError(
+                "DDR4 requires a 512-bit user width and a 64-bit MIG width "
+                f"(got {data_width!r} and {mig_bitwidth!r})"
+            )
+
+        self.data_width = 512
+        self.ddr_mig_bitwidth = 64
+        self.dq_dbi_width = self.ddr_mig_bitwidth // 8
 
         self.add_source('ddr4/ddr4_isov.sv')
 

@@ -26,6 +26,7 @@ from constraints import PortConstraint, ClockConstraint, GenClockConstraint, \
 import castro
 import helpers
 import yaml
+from yaml_config import PeripheralLoader
 import glob
 import time
 import hashlib  # Added to calculate md5hash of .bin bitstream and add it to the .fpg header
@@ -348,7 +349,7 @@ class Toolflow(object):
             self.logger.error('Peripherals file doesn\'t exist!')
             raise Exception('Peripherals file doesn\'t exist!')
         with open(self.periph_file, 'r') as fh:
-            loader = yaml.SafeLoader(fh)
+            loader = PeripheralLoader(fh)
             try:
                 document = loader.get_single_node()
                 loader.flatten_mapping(document)

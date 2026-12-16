@@ -3,7 +3,11 @@ import re
 import sys
 
 try:
-    from yaml import safe_load, YAMLError
+    from yaml import load, safe_load, YAMLError
+    if __package__:
+        from .yaml_config import PlatformLoader
+    else:
+        from yaml_config import PlatformLoader
 except ImportError as error:
     if __name__ != '__main__':
         raise
@@ -47,7 +51,8 @@ class Platform(object):
             raise RuntimeError('Couldn\'t find platform configuration file '
                                '%s' % conffile)
 
-        self.conf = _load_platform_config(conffile)
+        with open(conffile, 'r') as fh:
+            self.conf = load(fh, Loader=PlatformLoader)
 
         print(self.conf)
         #: A dictionary of pin names associated with the platform.

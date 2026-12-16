@@ -163,6 +163,12 @@ for n = 1:length(xps_blks)
         fprintf(fid, '    delay_width: %d\n', delay_widths(n));
     end
     for m = 1:length(fields)
+        if strcmp(tag, 'xps:ddr4') && strcmp(fields{m}, 'width')
+            % Preserve the combobox text as a quoted YAML scalar.
+            val = get_param(xps_blks{n}, fields{m});
+            fprintf(fid, '    %s: %s\n', fields{m}, jsonencode(val));
+            continue;
+        end
         field = fields{m};
         name = field;
         style = mask_styles(strcmp(mask_names, field));
@@ -199,13 +205,6 @@ for n = 1:length(xps_blks)
             validateattributes(val, {'numeric'}, {'scalar', 'real', 'integer', 'nonnegative', '<=', double(intmax('uint32'))}, ...
                 'gen_block_file', [xps_blks{n}, ' init_val']);
             val = uint32(val);
-        elseif strcmp(tag, 'xps:ddr4') && strcmp(field, 'width')
-            % The DDR4 mask stores its selected width as unevaluated text.
-            if ischar(val) || isstring(val)
-                val = str2double(val);
-            end
-            validateattributes(val, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
-                'gen_block_file', [xps_blks{n}, ' width']);
         elseif any(strcmp(style, 'checkbox'))
             val = strcmp(val, 'on');
         elseif (ischar(val) || isstring(val)) && any(startsWith(style, 'popup')) && ...
