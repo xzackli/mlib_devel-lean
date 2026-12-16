@@ -32,11 +32,11 @@ imaginary outputs.
 Mask Parameters 
 ----------------
 
-+-------------+------------+---------------------------------------------------------------+
-| Parameter   | Variable   | Description                                                   |
-+=============+============+===============================================================+
-| Latency     | latency    | The latency of the multipliers and of the ``rcmult`` block.   |
-+-------------+------------+---------------------------------------------------------------+
++-------------+---------------+---------------------------------------------------------------+
+| Parameter   | Variable      | Description                                                   |
++=============+===============+===============================================================+
+| Latency     | mult\_latency | The latency of the multipliers and of the ``rcmult`` block.   |
++-------------+---------------+---------------------------------------------------------------+
 
 Ports 
 ------
@@ -61,4 +61,4 @@ Usage
 ^^^^^^
 This ``rcmult`` block takes an input value, ``d``, and computes the real
 and imaginary components by multiplying by the ``cos`` and ``sin``,
-respectively. The block has a delay of ``latency`` associated with it.
+respectively. The block has a delay of ``mult_latency`` associated with it.

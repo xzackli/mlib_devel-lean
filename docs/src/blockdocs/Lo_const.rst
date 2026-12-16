@@ -26,7 +26,7 @@ Local Oscillator Constant
 
 Summary 
 ---------
-Gives the sine and cosine of a desired constant phase.
+Gives the negative sine and cosine of a desired constant phase.
 
 Mask Parameters 
 ----------------
@@ -45,7 +45,7 @@ Ports
 +--------+-------+-------------------------------+----------------------------------------+
 | Port   | Dir   | Data Type                     | Description                            |
 +========+=======+===============================+========================================+
-| sin    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | The sine of the given phase value.     |
+| sin    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | Negative sine of the given phase.      |
 +--------+-------+-------------------------------+----------------------------------------+
 | cos    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | The cosine of the given phase value.   |
 +--------+-------+-------------------------------+----------------------------------------+
@@ -54,5 +54,5 @@ Description
 ------------
 Usage 
 ^^^^^^
-This block gives the sine and cosine of a user-specified, constant phase
-value with a user-specified bitwidth.
+This block gives the negative sine and cosine of a user-specified,
+constant phase value with a user-specified bitwidth.

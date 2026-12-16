@@ -26,9 +26,13 @@
 
 function rcmult_init(blk, varargin)
 
-  defaults = {};
+  defaults = {'vmc_parameter_version', 1};
   check_mask_type(blk, 'rcmult');
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  parent = get_param(blk, 'Parent');
+  mixer_owned = strcmp(get_param(parent, 'Type'), 'block') && ...
+    strcmp(get_param(parent, 'MaskType'), 'mixer');
+  state = {'defaults', defaults, 'mixer_owned', mixer_owned, varargin{:}};
+  if same_state(blk, state{:}), return, end
   munge_block(blk, varargin{:});
 
   latency = get_var('mult_latency','defaults', defaults, varargin{:});
@@ -36,9 +40,9 @@ function rcmult_init(blk, varargin)
   delete_lines(blk);
 
   %default state in library
-  if latency == 0,
+  if latency == 0 && ~mixer_owned,
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});  
+    save_state(blk, state{:});
     return; 
   end
 
@@ -57,23 +61,20 @@ function rcmult_init(blk, varargin)
           'Port', '3', ...
           'Position', '[75 58 105 72]');
 
-  reuse_block(blk, 'Mult0', 'xbsIndex_r4/Mult');
-  set_param([blk,'/Mult0'], ...
-          'n_bits', '8', ...
-          'bin_pt', '2', ...
-          'latency', 'mult_latency', ...
-          'use_rpm', 'off', ...
-          'placement_style', 'Rectangular shape', ...
-          'Position', '[160 27 210 78]');
-
-  reuse_block(blk, 'Mult1', 'xbsIndex_r4/Mult');
-  set_param([blk,'/Mult1'], ...
-          'n_bits', '8', ...
-          'bin_pt', '2', ...
-          'latency', 'mult_latency', ...
-          'use_rpm', 'off', ...
-          'placement_style', 'Rectangular shape', ...
-          'Position', '[160 107 210 158]');
+  mult0 = 'Mult0';
+  mult1 = 'Mult1';
+  implementation = {};
+  if latency == 0
+    % Use separate blocks so retuning to positive latency restores the
+    % original multiplier implementation and its pipeline defaults.
+    mult0 = 'Mult0_comb';
+    mult1 = 'Mult1_comb';
+    implementation = {'use_behavioral_HDL', 'on', 'use_embedded', 'off'};
+  end
+  params = {'n_bits', '8', 'bin_pt', '2', implementation{:}, ...
+    'latency', 'double(mult_latency)', 'use_rpm', 'off', 'placement_style', 'Rectangular shape'};
+  reuse_block(blk, mult0, 'xbsIndex_r4/Mult', params{:}, 'Position', [160 27 210 78]);
+  reuse_block(blk, mult1, 'xbsIndex_r4/Mult', params{:}, 'Position', [160 107 210 158]);
 
   reuse_block(blk, 'real', 'built-in/Outport');
   set_param([blk,'/real'], ...
@@ -85,14 +86,14 @@ function rcmult_init(blk, varargin)
           'Port', '2', ...
           'Position', '[235 128 265 142]');
 
-  add_line(blk,'cos/1','Mult0/2', 'autorouting', 'on');
-  add_line(blk,'sin/1','Mult1/2', 'autorouting', 'on');
-  add_line(blk,'d/1','Mult1/1', 'autorouting', 'on');
-  add_line(blk,'d/1','Mult0/1', 'autorouting', 'on');
-  add_line(blk,'Mult0/1','real/1', 'autorouting', 'on');
-  add_line(blk,'Mult1/1','imag/1', 'autorouting', 'on');
+  add_line(blk,'cos/1',[mult0,'/2'], 'autorouting', 'on');
+  add_line(blk,'sin/1',[mult1,'/2'], 'autorouting', 'on');
+  add_line(blk,'d/1',[mult1,'/1'], 'autorouting', 'on');
+  add_line(blk,'d/1',[mult0,'/1'], 'autorouting', 'on');
+  add_line(blk,[mult0,'/1'],'real/1', 'autorouting', 'on');
+  add_line(blk,[mult1,'/1'],'imag/1', 'autorouting', 'on');
 
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state{:});
 end % rcmult_init
 

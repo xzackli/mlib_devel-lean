@@ -67,9 +67,19 @@ function cosin_init(blk,varargin)
     'bram',         'BRAM', ... %'BRAM' or 'distributed RAM'
     'misc',         'off', ...
     'reg_retiming', 'on', ...
+    'init_version', 4, ...
+    'vmc_parameter_version', 3, ...
   };
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  state = {'defaults', defaults, varargin{:}};
+  display_code = get_param(blk, 'MaskDisplay');
+  legacy_display = is_legacy_mask_display(display_code);
+  if same_state_exact(blk, state{:}) && ~legacy_display, return, end
+  % The display migration also changes the block before its lines are removed.
+  invalidate_state(blk);
   munge_block(blk, varargin{:});
+  if legacy_display
+    set_param(blk, 'MaskDisplay', cosin_mask_display());
+  end
 
   output0       = get_var('output0', 'defaults', defaults, varargin{:});
   output1       = get_var('output1', 'defaults', defaults, varargin{:});
@@ -95,37 +105,34 @@ function cosin_init(blk,varargin)
  
   delete_lines(blk);
   
-  % sanity check for old block that has not been updated for floating point
-  if (strcmp(floating_point, 'on')|floating_point == 1)
-    floating_point = 1;
+  % Old masks can pass literal selections instead of evaluated values.
+  floating_point = any(strcmpi(floating_point, {'on', '1'})) || isequal(double(floating_point), 1);
+  custom_float = floating_point && ...
+    (any(strcmpi(float_type, {'custom', '2'})) || isequal(double(float_type), 2));
+  if custom_float
+    float_precision = 'Custom';
   else
-    floating_point = 0;
+    float_precision = 'Single';
+    exp_width = 8;
+    frac_width = 24;
   end
-  
-   
-  % Check for floating point
-  if floating_point == 1
-      if float_type == 2
-          float_type_sel = 'custom';
-      else
-          float_type_sel = 'single';
-          exp_width = 8;
-          frac_width = 24;
-      end
-  else
-      float_type_sel = 'single';
-      exp_width = 8;
-      frac_width = 24;
-  end
-  
+  has_second_output = ~strcmp(output1, 'none');
+  independent = strcmp(indep_theta, 'on');
+
   %default case for storage in the library
   if table_bits == 0,
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state{:});
     clog('exiting cosin_init',{'trace', 'cosin_init_debug'});
     return;
   end %if
+
+  % Compute table geometry in double while preserving the saved mask arguments.
+  table_bits = double(table_bits);
+  fraction = double(fraction);
+  store = double(store);
+  phase = double(phase);
 
   %%%%%%%%%%%%%%%
   % input ports %
@@ -143,17 +150,21 @@ function cosin_init(blk,varargin)
   add_line(blk, 'theta/1', 'assert/1');
   port_n =port_n +1;
 
-  if strcmp(indep_theta, 'on'),
-  reuse_block(blk, 'theta2', 'built-in/Inport', 'Port', int2str(port_n), 'Position', [10 188 40 202]);
-
-  reuse_block(blk, 'assert2', 'xbsIndex_r4/Assert', ...
-          'assert_type', 'on', ...
-          'type_source', 'Explicitly', ...
-          'arith_type', 'Unsigned', ...
-          'n_bits', num2str(table_bits), 'bin_pt', '0', ...
-          'Position', [70 185 115 205]);
-  add_line(blk, 'theta2/1', 'assert2/1');
-  port_n =port_n +1;
+  if independent
+    reuse_block(blk, 'theta2', 'built-in/Inport', 'Port', int2str(port_n), 'Position', [10 188 40 202]);
+    if has_second_output
+      reuse_block(blk, 'assert2', 'xbsIndex_r4/Assert', ...
+              'assert_type', 'on', ...
+              'type_source', 'Explicitly', ...
+              'arith_type', 'Unsigned', ...
+              'n_bits', num2str(table_bits), 'bin_pt', '0', ...
+              'Position', [70 185 115 205]);
+      add_line(blk, 'theta2/1', 'assert2/1');
+    else
+      reuse_block(blk, 'unused_theta2', 'built-in/Terminator', 'Position', [70 185 90 205]);
+      add_line(blk, 'theta2/1', 'unused_theta2/1');
+    end
+    port_n = port_n + 1;
   end
 
   if strcmp(misc, 'on'),
@@ -163,7 +174,6 @@ function cosin_init(blk,varargin)
             'const', '0', 'n_bits', '1', 'arith_type', 'Unsigned', ...
             'bin_pt', '0', 'explicit_period', 'on', 'period', '1', ...
             'Position', [10 238 40 252]);
-  port_n =port_n +1;
   end
 
 
@@ -206,250 +216,144 @@ function cosin_init(blk,varargin)
     store = fraction; pack = 'on';
   end %if phase
 
-  %determine optimal lookup functions if not packed
-  if strcmp(pack, 'on'),
-    lookup0 = output0; lookup1 = output1; %not sharing values so store as specified
-  else,
-    if store == 0 || store == 1, 
-      lookup0 = 'cos'; lookup1 = 'cos'; 
-    elseif store == 2,
-      lookup0 = 'sin'; lookup1 = 'sin';  %minimise amplitude error for last sample with sin
-    end %if store
-  end %if strcmp(pack) 
-
-  %lookup size depends on fraction of cycle stored
-  lookup_bits = full_cycle_bits - store;
-
-  address_bits = table_bits;
-  draw_basic_partial_cycle(blk, full_cycle_bits, address_bits, lookup_bits, output0, output1, lookup0, lookup1);
-
-  add_line(blk,'misci/1','add_convert1/2');
-
-  if strcmp(indep_theta, 'on'),
-    add_line(blk,'assert2/1','add_convert1/1');
-  else,
-    add_line(blk,'assert/1','add_convert1/1');
+  packed = strcmp(pack, 'on');
+  if packed
+    lookup0 = output0;
+    lookup1 = output1;
+  elseif store == 2
+    lookup0 = 'sin';
+    lookup1 = 'sin';
+  else
+    lookup0 = 'cos';
+    lookup1 = 'cos';
   end
 
-  %%%%%%%%%%%%%
-  % ROM setup %
-  %%%%%%%%%%%%%
- 
-  %misc delay
+  lookup_bits = full_cycle_bits - store;
+  % With the entire requested span stored per waveform, theta already is
+  % the lookup address. This also covers one- and two-bit full cycles.
+  address_cycle_bits = full_cycle_bits;
+  if packed && store == fraction
+    address_cycle_bits = table_bits;
+  end
+  reuse_block(blk, 'add_convert0', 'built-in/SubSystem', 'Position', [195 80 265 140]);
+  add_convert_init([blk,'/add_convert0'], address_cycle_bits, table_bits, lookup_bits, lookup0, output0);
+  add_line(blk, 'assert/1', 'add_convert0/1');
+
+  misc_lane = 'add_convert0';
+  address0 = 'add_convert0/2';
+  address1 = '';
+  if has_second_output
+    reuse_block(blk, 'add_convert1', 'built-in/SubSystem', 'Position', [195 200 265 260]);
+    add_convert_init([blk,'/add_convert1'], address_cycle_bits, table_bits, lookup_bits, lookup1, output1);
+    if independent
+      add_line(blk, 'assert2/1', 'add_convert1/1');
+    else
+      add_line(blk, 'assert/1', 'add_convert1/1');
+    end
+    misc_lane = 'add_convert1';
+    address1 = 'add_convert1/2';
+
+    reuse_block(blk, 'Constant4', 'xbsIndex_r4/Constant', ...
+            'const', '0', 'arith_type', 'Unsigned', 'n_bits', '1', 'bin_pt', '0', ...
+            'explicit_period', 'on', 'Position', [150 115 175 135]);
+    reuse_block(blk, 'Terminator', 'built-in/Terminator', 'Position', [285 120 305 140]);
+    add_line(blk, 'Constant4/1', 'add_convert0/2');
+    add_line(blk, 'add_convert0/3', 'Terminator/1');
+  end
+  add_line(blk, 'misci/1', [misc_lane,'/2']);
+
   reuse_block(blk, 'Delay', 'xbsIndex_r4/Delay', ...
-          'latency', 'bram_latency', ...
+          'latency', 'double(bram_latency)', ...
           'reg_retiming', 'on', ...
           'Position', [450 336 480 354]);
-  add_line(blk,'add_convert1/3', 'Delay/1');
+  add_line(blk, [misc_lane,'/3'], 'Delay/1');
 
-  %determine memory implementation
-  if strcmp(bram, 'BRAM'),
+  if strcmp(bram, 'BRAM')
     distributed_mem = 'Block RAM';
-  elseif strcmp(bram, 'distributed RAM'),
+  else
     distributed_mem = 'Distributed memory';
-  else,
-    %TODO
   end
 
-  vec_len = 2^lookup_bits;
-  
-  initVector = [lookup0,'((',num2str(phase),'*(2*pi))+(2*pi)/(2^',num2str(full_cycle_bits),')*(0:(2^',num2str(lookup_bits),')-1))'];
-
-  %pack two outputs into the same word from ROM
-  if strcmp(pack, 'on'),
-  
-    %lookup ROM
-    reuse_block(blk, 'ROM', 'xbsIndex_r4/ROM', ...
-            'depth', ['2^(',num2str(lookup_bits),')'], ...
-            'latency', 'bram_latency', ...
-            'arith_type', 'Unsigned', ...
-            'n_bits', 'n_bits*2', ...
-            'bin_pt', '0', ...
-            'optimize', 'Speed', ...
-            'distributed_mem', distributed_mem, ...
-            'Position', [435 150 490 300]);
-
-    add_line(blk,'add_convert0/2', 'ROM/1');
-    reuse_block(blk, 'Terminator4', 'built-in/Terminator', 'Position', [285 220 305 240]);
-    add_line(blk,'add_convert1/2', 'Terminator4/1');
-
-    %calculate values to be stored in ROM
-    real_vals = gen_vals(output0, phase, full_cycle_bits, vec_len, n_bits, bin_pt);
-
-    imag_vals = gen_vals(output1, phase, full_cycle_bits, vec_len, n_bits, bin_pt);
-  
-    vals = doubles2unsigned([real_vals',imag_vals'], n_bits, bin_pt, n_bits*2);
-
-    set_param([blk,'/ROM'], 'initVector', mat2str(vals'));
-
-    %extract real and imaginary parts of vector
-
-    reuse_block(blk, 'c_to_ri', 'casper_library_misc/c_to_ri', ...
-      'n_bits', 'n_bits', 'bin_pt', 'bin_pt', ...
-      'Position', [510 204 550 246]);
-    add_line(blk,'ROM/1','c_to_ri/1');
-
-  elseif strcmp(pack, 'off'),
-
-    %lookup table
-    reuse_block(blk, 'lookup', 'xbsIndex_r4/Dual Port RAM', ...
-            'initVector', initVector, ...
-            'depth', sprintf('2^(%s)',num2str(lookup_bits)), ...
-            'latency', 'bram_latency', ...
-            'distributed_mem', distributed_mem, ...
-            'Position', [435 137 490 298]);
-    
-    add_line(blk,'add_convert0/2','lookup/1');
-    add_line(blk,'add_convert1/2','lookup/4');
-    
-    if floating_point == 1
-        %constant inputs to lookup table    
-        
-        switch float_type_sel
-            case 'single'
-                reuse_block(blk, 'Constant', 'xbsIndex_r4/Constant', ...
-                'const', '0', ...
-                'arith_type', 'Floating-point', ...
-                'const', '0', ...
-                'preci_type', 'Single', ...
-                'explicit_period', 'on', ...
-                'Position', [380 170 400 190]);  
-                %'arith_type', 'Signed', ...
-                %'n_bits', 'n_bits', ...
-                %'bin_pt', 'bin_pt', ...
-                %'Position', [380 170 400 190]);
-            case 'custom'
-                reuse_block(blk, 'Constant', 'xbsIndex_r4/Constant', ...
-                'const', '0', ...
-                'arith_type', 'Floating-point', ...
-                'preci_type', 'Single', ...
-                'exp_width', num2str(exp_width), ...
-                'frac_width', num2str(frac_width), ...
-                'explicit_period', 'on', ...
-                'Position', [380 170 400 190]);    
-                %'preci_type', 'Custom', ...
-                %'arith_type', 'Signed', ...
-                %'n_bits', 'n_bits', ...
-                %'bin_pt', 'bin_pt', ...
-                %'Position', [380 170 400 190]);
-            otherwise   
-                reuse_block(blk, 'Constant', 'xbsIndex_r4/Constant', ...
-                'const', '0', ...
-                'arith_type', 'Signed', ...
-                'n_bits', 'n_bits', ...
-                'bin_pt', 'bin_pt', ...
-                'Position', [380 170 400 190]);  
-                %'arith_type', 'Floating-point', ...
-                %'const', '0', ...
-                %'preci_type', 'Single', ...
-                %'Position', [380 170 400 190]);
-        end
-      
-        add_line(blk,'Constant/1','lookup/2');
+  if packed && ~floating_point
+    % Quantize and size the packed words in double, regardless of mask class.
+    n_bits = double(n_bits);
+    bin_pt = double(bin_pt);
+    vec_len = 2^lookup_bits;
+    vals0 = gen_vals(output0, phase, full_cycle_bits, vec_len);
+    if has_second_output && ~independent
+      vals1 = gen_vals(output1, phase, full_cycle_bits, vec_len);
+      words = doubles2unsigned([vals0(:), vals1(:)], n_bits, bin_pt, 2*n_bits);
+      rom = unsigned_coeff_rom(blk, 'ROM', words, 2*n_bits, 'double(bram_latency)', ...
+        distributed_mem, address0, [435 150 490 190]);
+      reuse_block(blk, 'Terminator4', 'built-in/Terminator', 'Position', [285 220 305 240]);
+      add_line(blk, address1, 'Terminator4/1');
+      reuse_block(blk, 'c_to_ri', 'casper_library_misc/c_to_ri', ...
+        'n_bits', 'double(n_bits)', 'bin_pt', 'double(bin_pt)', 'Position', [550 204 590 246]);
+      add_line(blk, rom, 'c_to_ri/1');
+      src0 = 'c_to_ri/1';
+      src1 = 'c_to_ri/2';
     else
-        %constant inputs to lookup table    
-        reuse_block(blk, 'Constant', 'xbsIndex_r4/Constant', ...
-                'const', '0', ...
-                'arith_type', 'Signed', ...
-                'n_bits', 'n_bits', ...
-                'bin_pt', 'bin_pt', ...
-                'Position', [380 170 400 190]);
-        add_line(blk,'Constant/1','lookup/2');
+      src0 = draw_fixed_waveform_rom(blk, 'ROM0', vals0, n_bits, bin_pt, ...
+        distributed_mem, address0, [435 150 490 190]);
+      if has_second_output
+        vals1 = gen_vals(output1, phase, full_cycle_bits, vec_len);
+        src1 = draw_fixed_waveform_rom(blk, 'ROM1', vals1, n_bits, bin_pt, ...
+          distributed_mem, address1, [435 240 490 280]);
+      end
+    end
+  else
+    % Set the display mode on reused constants in both directions. Floating
+    % constants also need valid width fields independent of the fixed mask.
+    if custom_float
+      % The Constant mask counts the leading significand bit, as in Single (24).
+      data_type = {'gui_display_data_type', 'Floating-point', ...
+        'arith_type', 'Floating-point', 'preci_type', 'Custom', ...
+        'exp_width', num2str(exp_width), 'frac_width', num2str(frac_width), ...
+        'n_bits', num2str(double(exp_width) + double(frac_width)), 'bin_pt', '0', 'explicit_period', 'on'};
+    elseif floating_point
+      data_type = {'gui_display_data_type', 'Floating-point', ...
+        'arith_type', 'Floating-point', 'preci_type', 'Single', ...
+        'exp_width', '8', 'frac_width', '24', 'n_bits', '32', 'bin_pt', '0', 'explicit_period', 'on'};
+    else
+      data_type = {'gui_display_data_type', 'Fixed-point', ...
+        'arith_type', 'Signed (2''s comp)', 'n_bits', 'double(n_bits)', 'bin_pt', 'double(bin_pt)', ...
+        'explicit_period', 'off'};
     end
 
-    reuse_block(blk, 'Constant2', 'xbsIndex_r4/Constant', ...
-            'const', '0', ...
-            'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
-            'n_bits', 'n_bits', ...
-            'bin_pt', 'bin_pt', ...
-            'Position', [380 195 400 215]);
-    add_line(blk,'Constant2/1','lookup/3');
-
-    %add constants if using BRAM (ports don't exist when using distributed RAM)
-    if strcmp(bram, 'BRAM')
-            if floating_point == 1
-                
-                switch float_type_sel
-                    case 'single'
-                         reuse_block(blk, 'Constant1', 'xbsIndex_r4/Constant', ...
-                        'const', '0', ...
-                        'arith_type', 'Floating-point', ...
-                        'const', '0', ...
-                        'preci_type', 'Single', ...
-                        'explicit_period', 'on', ...
-                        'Position', [380 245 400 265]);
-                        %'const', '0', ...
-                        %'arith_type', 'Signed', .. 
-                        %'n_bits', 'n_bits', ...
-                        %'bin_pt', 'bin_pt', ...    
-                    case 'custom'
-                        reuse_block(blk, 'Constant1', 'xbsIndex_r4/Constant', ...
-                        'const', '0', ...
-                        'arith_type', 'Floating-point', ...
-                        'preci_type', 'Single', ...
-                        'exp_width', num2str(exp_width), ...
-                        'frac_width', num2str(frac_width), ...
-                        'explicit_period', 'on', ...
-                        'Position', [380 245 400 265]);    
-                        % 'preci_type', 'Custom', ...
-                        %'arith_type', 'Signed', ...
-                        %'n_bits', 'n_bits', ...
-                        %'bin_pt', 'bin_pt', ...
-                    otherwise   
-                         reuse_block(blk, 'Constant1', 'xbsIndex_r4/Constant', ...
-                        'const', '0', ...
-                        'arith_type', 'Signed', ...
-                        'n_bits', 'n_bits', ...
-                        'bin_pt', 'bin_pt', ...     
-                        'Position', [380 245 400 265]);
-                        %'const', '0', ...
-                        %'arith_type', 'Floating-point', ...
-                        %'preci_type', 'Single', ...
-                end
-                
-                % reuse_block(blk, 'Constant1', 'xbsIndex_r4/Constant', ...
-                %'const', '0', ...
-                %'arith_type', 'Floating-point', ...
-                %'preci_type', 'Single', ...
-                %'Position', [380 245 400 265]);
-            
-                add_line(blk,'Constant1/1','lookup/5');               
-            else
-                reuse_block(blk, 'Constant1', 'xbsIndex_r4/Constant', ...
-                'const', '0', ...
-                'arith_type', 'Signed', ...
-                'n_bits', 'n_bits', ...
-                'bin_pt', 'bin_pt', ...
-                'Position', [380 245 400 265]);
-                add_line(blk,'Constant1/1','lookup/5');
-            end
-
-
-      reuse_block(blk, 'Constant3', 'xbsIndex_r4/Constant', ...
-              'const', '0', ...
-              'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
-              'n_bits', 'n_bits', ...
-              'bin_pt', 'bin_pt', ...
-              'Position', [380 270 400 290]);
-      add_line(blk,'Constant3/1','lookup/6');
-    end %if strcmp(bram)
-
-  else,
-    %TODO
-  end %if strcmp(pack)
+    init_vector = lookup_expression(lookup0, phase, full_cycle_bits, lookup_bits);
+    if packed
+      % Each floating waveform has its own memory and native data type.
+      draw_waveform_ram(blk, 'lookup0', init_vector, lookup_bits, distributed_mem, ...
+        data_type, address0, '', [435 145 490 205]);
+      src0 = 'lookup0/1';
+      if has_second_output
+        init_vector = lookup_expression(lookup1, phase, full_cycle_bits, lookup_bits);
+        draw_waveform_ram(blk, 'lookup1', init_vector, lookup_bits, distributed_mem, ...
+          data_type, address1, '', [435 230 490 290]);
+        src1 = 'lookup1/1';
+      end
+    else
+      draw_waveform_ram(blk, 'lookup', init_vector, lookup_bits, distributed_mem, ...
+        data_type, address0, address1, [435 137 490 298]);
+      src0 = 'lookup/1';
+      src1 = 'lookup/2';
+    end
+  end
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
   % delays for negate outputs from address manipulation block % 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-  reuse_block(blk, 'Delay8', 'xbsIndex_r4/Delay', ...
-          'latency', 'bram_latency', ...
-          'reg_retiming', 'on', ...
-          'Position', [450 116 480 134]);
-  add_line(blk,'add_convert1/1','Delay8/1');
-  
+  if has_second_output
+    reuse_block(blk, 'Delay8', 'xbsIndex_r4/Delay', ...
+            'latency', 'double(bram_latency)', ...
+            'reg_retiming', 'on', ...
+            'Position', [450 116 480 134]);
+    add_line(blk,'add_convert1/1','Delay8/1');
+  end
+
   reuse_block(blk, 'Delay10', 'xbsIndex_r4/Delay', ...
-          'latency', 'bram_latency', ...
+          'latency', 'double(bram_latency)', ...
           'reg_retiming', 'on', ...
           'Position', [450 81 480 99]);
   add_line(blk,'add_convert0/1','Delay10/1');
@@ -458,94 +362,30 @@ function cosin_init(blk,varargin)
   % data manipulation before output %
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-  if strcmp(pack, 'on'),
-    src0 = 'c_to_ri/1'; src1 = 'c_to_ri/2';
-  else,
-    src0 = 'lookup/1'; src1 = 'lookup/2';
+  draw_waveform_output(blk, 'invert0', 'convert0', 'Delay11', 'Delay10/1', src0, ...
+    floating_point, float_precision, exp_width, frac_width, [800 80 850 142], [590 81 610 99]);
+
+  misc_invert = 'invert0';
+  if has_second_output
+    draw_waveform_output(blk, 'invert1', 'convert1', 'Delay9', 'Delay8/1', src1, ...
+      floating_point, float_precision, exp_width, frac_width, [800 160 850 222], [590 116 610 134]);
+
+    reuse_block(blk, 'Terminator1', 'built-in/Terminator', ...
+            'Position', [880 115 900 135]);
+    add_line(blk,'invert0/2','Terminator1/1');
+
+    reuse_block(blk, 'Constant5', 'xbsIndex_r4/Constant', ...
+            'const', '0', ...
+            'arith_type', 'Unsigned', ...
+            'n_bits', '1', ...
+            'bin_pt', '0', ...
+            'explicit_period', 'on', ...
+            'Position', [770 122 785 138]);
+    add_line(blk,'Constant5/1','invert0/3');
+    misc_invert = 'invert1';
   end
 
-  %data
-  reuse_block(blk, 'Constant5', 'xbsIndex_r4/Constant', ...
-          'const', '0', ...
-          'arith_type', 'Unsigned', ...
-          'n_bits', '1', ...
-          'bin_pt', '0', ...
-          'explicit_period', 'on', ...
-          'Position', [770 122 785 138]);
-
-  reuse_block(blk, 'invert0', 'built-in/SubSystem');
-  invert_gen([blk,'/invert0'],floating_point);
-  set_param([blk,'/invert0'], ...
-          'Position', [800 80 850 142]);
-      
-  if floating_point
-        reuse_block(blk, 'Delay11', 'xbsIndex_r4/Delay', ...
-          'latency', 'conv_latency', ...
-          'reg_retiming', 'on', ...
-          'Position', [590 81 610 99]);   
-        add_line(blk,'Delay10/1','Delay11/1');
-        add_line(blk,'Delay11/1','invert0/1');
-        
-  else
-        add_line(blk,'Delay10/1','invert0/1');
-  end
-  
-  add_line(blk,'Constant5/1','invert0/3');
-  
-  if floating_point == 1
-        reuse_block(blk, 'convert0', 'xbsIndex_r4/Convert', ...
-          'arith_type', 'Floating-Point', ...
-          'float_type', 'Custom', ...
-          'exp_bits', num2str(exp_width), ...
-          'fraction_bits', num2str(frac_width), ...
-          'latency','conv_latency',...
-          'Position', [750 100 785 120]);
-      
-        add_line(blk, src0, 'convert0/1');
-        add_line(blk, 'convert0/1', 'invert0/2');
-  else
-      add_line(blk, src0, 'invert0/2');
-  end
-   
-  reuse_block(blk, 'invert1', 'built-in/SubSystem');
-  invert_gen([blk,'/invert1'],floating_point);
-  set_param([blk,'/invert1'], ...
-          'Position', [800 160 850 222]);
-      
-      
-  if floating_point == 1
-        reuse_block(blk, 'Delay9', 'xbsIndex_r4/Delay', ...
-          'latency', 'conv_latency', ...
-          'reg_retiming', 'on', ...
-          'Position', [590 116 610 134]);   
-        add_line(blk,'Delay8/1','Delay9/1');
-        add_line(blk,'Delay9/1','invert1/1');
-        
-  else
-        add_line(blk,'Delay8/1','invert1/1');
-  end
-      
-
-  if floating_point == 1
-        reuse_block(blk, 'convert1', 'xbsIndex_r4/Convert', ...
-          'arith_type', 'Floating-Point', ...
-          'exp_bits', num2str(exp_width), ...
-          'fraction_bits', num2str(frac_width), ...
-          'float_type', 'Custom', ...
-          'latency','conv_latency',...
-          'Position', [750 180 785 200]);
-      
-        add_line(blk, src1, 'convert1/1');
-        add_line(blk, 'convert1/1', 'invert1/2');
-  else
-      add_line(blk,src1, 'invert1/2');
-  end
-  
-  reuse_block(blk, 'Terminator1', 'built-in/Terminator', ...
-          'Position', [880 115 900 135]);
-  add_line(blk,'invert0/2','Terminator1/1');
-  
-  if debug
+  if debug && has_second_output
       reuse_block(blk, 'gwout0', 'xbsIndex_r4/Gateway Out');
       set_param([blk,'/gwout0'], 'Position', [700 30 750 50]);
       add_line(blk,'Delay8/1','gwout0/1');
@@ -576,118 +416,170 @@ function cosin_init(blk,varargin)
       set_param([blk,'/ws1'], 'Position', [800 0 850 20], 'VariableName',strcat(string(var_str), 'ws1'));
       add_line(blk,'gwout1/1','ws1/1');
   end
-  
 
-  
-  if floating_point == 1
-        reuse_block(blk, 'Delay1', 'xbsIndex_r4/Delay', ...
-          'latency', 'conv_latency', ...
-          'reg_retiming', 'on', ...
-          'Position', [590 336 610 354]);   
-        add_line(blk,'Delay/1','Delay1/1');
-        add_line(blk,'Delay1/1','invert1/3');
-        
-  else
-        %misc
-        add_line(blk,'Delay/1','invert1/3');
+  misc_source = 'Delay/1';
+  if floating_point
+    reuse_numeric_block(blk, 'Delay1', 'xbsIndex_r4/Delay', ...
+      'latency', 'conv_latency', 'reg_retiming', 'on', 'Position', [590 336 610 354]);
+    add_line(blk, misc_source, 'Delay1/1');
+    misc_source = 'Delay1/1';
+  end
+  add_line(blk, misc_source, [misc_invert,'/3']);
+
+  % Number the surviving ports after removing obsolete ones from retuned blocks.
+  port0 = output0;
+  port1 = output1;
+  if strcmp(output0, output1)
+    port0 = [output0,'0'];
+    port1 = [output1,'1'];
+  end
+  reuse_block(blk, port0, 'built-in/Outport', 'Position', [875 88 905 102]);
+  add_line(blk, 'invert0/1', [port0,'/1']);
+  if has_second_output
+    reuse_block(blk, port1, 'built-in/Outport', 'Position', [875 168 905 182]);
+    add_line(blk, 'invert1/1', [port1,'/1']);
   end
 
-  
-  %%%%%%%%%%%%%%%%  
-  % output ports %
-  %%%%%%%%%%%%%%%%  
-
-  
-if strcmp(output0,output1),
-  reuse_block(blk, strcat(output0,'0'), 'built-in/Outport', ...
-          'Port', '1', ...
-          'Position', [875 88 905 102]);
-
-  reuse_block(blk, strcat(output1,'1'), 'built-in/Outport', ...
-          'Port', '2', ...
-          'Position', [875 168 905 182]);
-
-  add_line(blk,'invert0/1',[strcat(output0,'0'),'/1']);
-  add_line(blk,'invert1/1',[strcat(output1,'1'),'/1']);
-
-else,
-  reuse_block(blk, output0, 'built-in/Outport', ...
-          'Port', '1', ...
-          'Position', [875 88 905 102]);
-
-  reuse_block(blk, output1, 'built-in/Outport', ...
-          'Port', '2', ...
-          'Position', [875 168 905 182]);
-  add_line(blk,'invert0/1',[output0,'/1']);
-  add_line(blk,'invert1/1',[output1,'/1']);
-end
-
-
-  if strcmp(misc, 'on'),
-    reuse_block(blk, 'misco', 'built-in/Outport', ...
-            'Port', '3', ...
-            'Position', [875 198 905 212]);
-  else,
+  if strcmp(misc, 'on')
+    reuse_block(blk, 'misco', 'built-in/Outport', 'Position', [875 198 905 212]);
+  else
     reuse_block(blk, 'misco', 'built-in/Terminator', 'Position', [875 198 905 212]);
   end
-  add_line(blk,'invert1/2','misco/1');
-
-
-  %%%%%%%%%%%%%%%%%%%%%  
-  % final cleaning up %
-  %%%%%%%%%%%%%%%%%%%%%  
+  add_line(blk, [misc_invert,'/2'], 'misco/1');
 
   clean_blocks(blk);
+  set_param([blk,'/',port0], 'Port', '1');
+  if has_second_output
+    set_param([blk,'/',port1], 'Port', '2');
+  end
+  if strcmp(misc, 'on')
+    set_param([blk,'/misco'], 'Port', num2str(2 + has_second_output));
+  end
 
-  fmtstr = sprintf('');
-  set_param(blk, 'AttributesFormatString', fmtstr);
-  %ensure that parameters we have forced reflect in mask parameters (ensure this matches varargin
-  %passed by block so that hash in same_state can be compared)
-  args = { ...
-    'output0', output0, 'output1', output1, 'phase', phase, 'fraction', fraction, ...
-    'table_bits', table_bits, 'n_bits', n_bits, 'bin_pt', bin_pt, 'bram_latency', bram_latency, ...
-    'add_latency', add_latency, 'mux_latency', mux_latency, 'neg_latency', neg_latency, ...
-    'conv_latency', conv_latency, 'store', store, 'pack', pack, 'bram', bram, 'misc', misc};
-  save_state(blk, 'defaults', defaults, args{:});
+  set_param(blk, 'AttributesFormatString', '');
+  save_state(blk, state{:});
   clog('exiting cosin_init',{'trace', 'cosin_init_debug'});
 
 end %cosin_init
 
-function draw_basic_partial_cycle(blk, full_cycle_bits, address_bits, lookup_bits, output0, output1, lookup_function0, lookup_function1)
+function legacy = is_legacy_mask_display(display_code)
+  current_display = cosin_mask_display();
+  if strcmp(display_code, current_display)
+    legacy = false;
+    return;
+  end
+  stock_display = sprintf([ ...
+    'if ~(table_bits == 0),\n' ...
+    'color(''black'');port_label(''output'',1,output0);\n' ...
+    'color(''black'');port_label(''output'',2,output1);\n' ...
+    'color(''black'');disp([''z^{-'',num2str(add_latency+mux_latency+conv_latency+bram_latency+neg_latency+mux_latency),''}''],''texmode'',''on'');\n' ...
+    'color(''black'');port_label(''input'',1,''theta'');\n' ...
+    'if strcmp(misc, ''on''),\n' ...
+    'color(''black'');port_label(''input'',2,''misci'');\n' ...
+    'color(''black'');port_label(''output'',3,''misco'');\n' ...
+    'end\nend']);
+  % Ignore formatting whitespace outside quoted text.
+  token = '''(?:[^'']|'''')*''|[A-Za-z_]\w*|\d+|\S';
+  % The previous generated icon had the current port labels but summed uncast latencies.
+  previous_display = regexprep(current_display, 'double\((\w+_latency)\)', '$1');
+  tokens = regexp(display_code, token, 'match');
+  legacy = isequal(tokens, regexp(stock_display, token, 'match')) || ...
+    isequal(tokens, regexp(previous_display, token, 'match'));
+end
 
-  clog(sprintf('full_cycle_bits = %d, address_bits = %d, lookup_bits = %d', full_cycle_bits, address_bits, lookup_bits), {'draw_basic_partial_cycle_debug', 'cosin_init_debug'});
-  
-    if full_cycle_bits < 3,
-      clog('parameters not sensible so returning', {'draw_basic_partial_cycle_debug', 'cosin_init_debug'});
-      return;
+function draw_waveform_output(blk, name, converter, sign_delay, sign_source, data_source, ...
+    floating_point, float_precision, exp_width, frac_width, position, sign_position)
+  reuse_block(blk, name, 'built-in/SubSystem', 'Position', position);
+  invert_gen([blk,'/',name], floating_point);
+  if floating_point
+    reuse_numeric_block(blk, sign_delay, 'xbsIndex_r4/Delay', ...
+      'latency', 'conv_latency', 'reg_retiming', 'on', 'Position', sign_position);
+    add_line(blk, sign_source, [sign_delay,'/1']);
+    sign_source = [sign_delay,'/1'];
+
+    reuse_numeric_block(blk, converter, 'xbsIndex_r4/Convert', ...
+      'gui_display_data_type', 'Floating-point', 'arith_type', 'Floating-point', ...
+      'float_type', float_precision, ...
+      'exp_bits', num2str(exp_width), 'fraction_bits', num2str(frac_width), ...
+      'latency', 'conv_latency', 'Position', position + [-50 20 -65 -22]);
+    add_line(blk, data_source, [converter,'/1']);
+    data_source = [converter,'/1'];
+  end
+  add_line(blk, sign_source, [name,'/1']);
+  add_line(blk, data_source, [name,'/2']);
+end
+
+function reuse_numeric_block(blk, name, source, varargin)
+  % Resolve numeric mask variables as doubles, including each term in a sum.
+  numeric_options = ismember(varargin(1:2:end), {'latency', 'bin_pt'});
+  for index = find(numeric_options)
+    value_index = 2 * index;
+    varargin{value_index} = regexprep(varargin{value_index}, '\<[A-Za-z_]\w*\>', 'double($0)');
+  end
+  reuse_block(blk, name, source, varargin{:});
+end
+
+function expression = lookup_expression(waveform, phase, cycle_bits, lookup_bits)
+  expression = sprintf('%s(%.17g*(2*pi)+(2*pi)/(2^%d)*(0:2^%d-1))', ...
+    waveform, phase, cycle_bits, lookup_bits);
+end
+
+function source = draw_fixed_waveform_rom(blk, name, values, n_bits, bin_pt, memory, address, position)
+  if n_bits > 64
+    error('cosin_init:InvalidRomWidth', 'A packed waveform ROM supports up to 64 bits per word.');
+  end
+  scaled = round(pow2(values(:), bin_pt));
+  % A double cannot hold every rail or two's-complement word at this width.
+  sign_bit = bitshift(uint64(1), n_bits - 1);
+  mask = bitshift(intmax('uint64'), n_bits - 64);
+  words = uint64(max(scaled, 0));
+  words(scaled >= double(sign_bit)) = sign_bit - uint64(1);
+  negative = scaled < 0;
+  magnitude = uint64(min(-scaled(negative), double(sign_bit)));
+  words(negative) = mask - magnitude + uint64(1);
+  rom = unsigned_coeff_rom(blk, name, words, n_bits, 'double(bram_latency)', memory, address, position);
+  cast = [name,'_signed'];
+  reuse_numeric_block(blk, cast, 'xbsIndex_r4/Reinterpret', ...
+    'force_arith_type', 'on', 'arith_type', 'Signed  (2''s comp)', ...
+    'force_bin_pt', 'on', 'bin_pt', 'bin_pt', 'Position', position + [80 0 60 0]);
+  add_line(blk, rom, [cast,'/1']);
+  source = [cast,'/1'];
+end
+
+function draw_waveform_ram(blk, name, init_vector, lookup_bits, memory, data_type, address0, address1, position)
+  if isempty(address1)
+    primitive = 'xbsIndex_r4/Single Port RAM';
+    options = {'en', 'off'};
+  else
+    primitive = 'xbsIndex_r4/Dual Port RAM';
+    options = {};
+  end
+  reuse_block(blk, name, primitive, options{:}, ...
+    'initVector', init_vector, 'depth', sprintf('2^%d', lookup_bits), ...
+    'latency', 'double(bram_latency)', 'distributed_mem', memory, 'Position', position);
+
+  add_line(blk, address0, [name,'/1']);
+  tie_ram_write_port(blk, name, 2, data_type, position(1:2) + [-55 24]);
+  if ~isempty(address1)
+    add_line(blk, address1, [name,'/4']);
+    % Distributed dual-port RAM has only one write-data port.
+    if strcmp(memory, 'Block RAM')
+      tie_ram_write_port(blk, name, 5, data_type, position(1:2) + [-55 104]);
     end
+  end
+end
 
-    reuse_block(blk, 'Constant4', 'xbsIndex_r4/Constant', ...
-            'const', '0', ...
-            'arith_type', 'Unsigned', ...
-            'n_bits', '1', ...
-            'bin_pt', '0', ...
-            'explicit_period', 'on', ...
-            'Position', [150 115 175 135]);
-  
-    clog(['adding ',[blk,'/add_convert0']], {'cosin_init_debug', 'draw_basic_partial_cycle_debug'});
-    reuse_block(blk, 'add_convert0', 'built-in/SubSystem', 'Position', [195 80 265 140]);
-    add_convert_init([blk,'/add_convert0'], full_cycle_bits, address_bits, lookup_bits, lookup_function0, output0);
-
-    reuse_block(blk, 'Terminator', 'built-in/Terminator');
-    set_param([blk,'/Terminator'], 'Position', [285 120 305 140]);
-
-    add_line(blk,'assert/1','add_convert0/1');
-    add_line(blk,'Constant4/1','add_convert0/2');
-    add_line(blk,'add_convert0/3','Terminator/1');
-    
-    clog(['adding ',[blk,'/add_convert1']], {'cosin_init_debug', 'draw_basic_partial_cycle_debug'});
-    reuse_block(blk, 'add_convert1', 'built-in/SubSystem', 'Position', [195 200 265 260]);
-    add_convert_init([blk,'/add_convert1'], full_cycle_bits, address_bits, lookup_bits, lookup_function1, output1);
-    
-
-
-end %draw_basic_partial_cycle
+function tie_ram_write_port(blk, ram, data_port, data_type, top_left)
+  data = [ram,'_data',num2str(data_port)];
+  enable = [ram,'_we',num2str(data_port)];
+  reuse_block(blk, data, 'xbsIndex_r4/Constant', 'const', '0', data_type{:}, ...
+    'Position', [top_left, top_left + [20 20]]);
+  reuse_block(blk, enable, 'xbsIndex_r4/Constant', ...
+    'const', '0', 'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
+    'Position', [top_left + [0 25], top_left + [20 45]]);
+  add_line(blk, [data,'/1'], [ram,'/',num2str(data_port)]);
+  add_line(blk, [enable,'/1'], [ram,'/',num2str(data_port + 1)]);
+end
 
 function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, lookup_function, output)
 
@@ -782,11 +674,11 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
     end
   end %if diff_bits == 0
 
-  reuse_block(blk, 'Delay14', 'xbsIndex_r4/Delay', ...
-    'reg_retiming', 'off', 'latency', 'add_latency', 'Position', [540 201 570 219]);    
+  reuse_numeric_block(blk, 'Delay14', 'xbsIndex_r4/Delay', ...
+    'reg_retiming', 'off', 'latency', 'add_latency', 'Position', [540 201 570 219]);
   add_line(blk,'new_add/1','Delay14/1');
 
-  reuse_block(blk, 'Convert2', 'xbsIndex_r4/Convert', ...
+  reuse_numeric_block(blk, 'Convert2', 'xbsIndex_r4/Convert', ...
           'arith_type', 'Unsigned', ...
           'n_bits', num2str(lookup_bits), ...
           'bin_pt', '0', ...
@@ -816,7 +708,7 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
             'bin_pt', '0', ...
             'Position', [450 220 475 240]);
 
-    reuse_block(blk, 'AddSub', 'xbsIndex_r4/AddSub', ...
+    reuse_numeric_block(blk, 'AddSub', 'xbsIndex_r4/AddSub', ...
             'mode', 'Subtraction', ...
             'latency', 'add_latency', ...
             'precision', 'User Defined', ...
@@ -825,9 +717,9 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
             'pipelined', 'on', ...
             'Position', [530 217 575 268]);
 
-    reuse_block(blk, 'Mux', 'xbsIndex_r4/Mux', 'latency', 'mux_latency', 'Position', [675 156 700 264]);
+    reuse_numeric_block(blk, 'Mux', 'xbsIndex_r4/Mux', 'latency', 'mux_latency', 'Position', [675 156 700 264]);
 
-    reuse_block(blk, 'Delay13', 'xbsIndex_r4/Delay', ...
+    reuse_numeric_block(blk, 'Delay13', 'xbsIndex_r4/Delay', ...
             'latency', 'add_latency', ...
             'reg_retiming', 'off', ...
             'Position', [540 166 570 184]);
@@ -843,7 +735,7 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
 
   else,
     %no backwards translation so just delay and put new address through
-    reuse_block(blk, 'Delay13', 'xbsIndex_r4/Delay', ...
+    reuse_numeric_block(blk, 'Delay13', 'xbsIndex_r4/Delay', ...
       'reg_retiming', 'on', 'latency', 'mux_latency', 'Position', [675 201 705 219]);
     add_line(blk,'Delay14/1','Delay13/1');
     add_line(blk,'Delay13/1','Convert2/1');
@@ -887,7 +779,7 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
       add_line(blk,'AddSub5/1','invert/1');
     end
     
-    reuse_block(blk, 'Delay2', 'xbsIndex_r4/Delay', ...
+    reuse_numeric_block(blk, 'Delay2', 'xbsIndex_r4/Delay', ...
             'latency', 'add_latency+mux_latency+conv_latency', ...
             'reg_retiming', 'on', ...
             'Position', [675 96 705 114]);
@@ -913,7 +805,7 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
           'Port', '2', ...
           'Position', sprintf('[20 303 50 317]'));
 
-  reuse_block(blk, 'Delay1', 'xbsIndex_r4/Delay', ...
+  reuse_numeric_block(blk, 'Delay1', 'xbsIndex_r4/Delay', ...
           'latency', 'mux_latency+add_latency+conv_latency', ...
           'reg_retiming', 'on', ...
           'Position', [540 301 570 319]);
@@ -926,7 +818,7 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
 
 end % add_convert_init
 
-function[vals] = gen_vals(func, phase, table_bits, subset, n_bits, bin_pt),
+function vals = gen_vals(func, phase, table_bits, subset)
     %calculate init vector
     if strcmp(func, 'sin'),
         vals = sin((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
@@ -937,18 +829,22 @@ function[vals] = gen_vals(func, phase, table_bits, subset, n_bits, bin_pt),
     elseif strcmp(func, '-cos'),
         vals = -cos((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
     end %if strcmp(func)
-%    vals = fi(vals, true, n_bits, bin_pt); %saturates at max so no overflow
-%    vals = fi(vals, false, n_bits, bin_pt, 'OverflowMode', 'wrap'); %wraps negative component so can get back when positive
 
 end %gen_vals
 
 function invert_gen(blk,floating_point)
 
-	invert_mask(blk);
+	invert_mask(blk, floating_point);
 	invert_init(blk,floating_point);
 end % invert_gen
 
-function invert_mask(blk)
+function invert_mask(blk, floating_point)
+
+    % Disabled fixed-point mask fields need not resolve on a floating graph.
+    mask_values = 'double(n_bits)|double(bin_pt)|double(neg_latency)|double(mux_latency)';
+    if floating_point
+        mask_values = '18|17|double(neg_latency)|double(mux_latency)';
+    end
 
 	set_param(blk, ...
 		'Mask', 'on', ...
@@ -960,7 +856,7 @@ function invert_mask(blk)
 		'MaskVisibilityString', 'on,on,on,on', ...
 		'MaskToolTipString', 'on,on,on,on', ...
 		'MaskVariables', 'n_bits=@1;bin_pt=@2;neg_latency=@3;mux_latency=@4;', ...
-		'MaskValueString', 'n_bits|bin_pt|neg_latency|mux_latency', ...
+		'MaskValueString', mask_values, ...
 		'BackgroundColor', 'white');
 
 end % invert_mask

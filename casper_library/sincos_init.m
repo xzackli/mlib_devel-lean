@@ -60,7 +60,7 @@ base = 0;
 if strcmp(handle_sync, 'on'),
     reuse_block(blk, 'sync_in', 'built-in/inport', 'Port', '1', 'Position', [80 70 110 90]);
     reuse_block(blk, 'delay', 'xbsIndex_r4/Delay', ...
-        'latency', 'bram_latency', ... 
+        'latency', 'double(bram_latency)', ...
         'Position', [190 70 230 90]);
 
     add_line(blk, 'sync_in/1', 'delay/1');
@@ -79,25 +79,26 @@ if( strcmp(func, 'sine and cosine') || strcmp(func, 'sine') ),
 end
 if( strcmp(func, 'sine and cosine') || strcmp(func, 'cosine')),
     if strcmp(neg_cos, 'on') , cos_name = '-cos'; else cos_name = 'cos'; end
-    if strcmp(func, 'sine and cosine') pos = '3'; end
-    reuse_block(blk, cos_name, 'built-in/outport', 'Port', num2str(base+2), 'Position', [500 190 530 210]);
+    cos_port = base + 1 + strcmp(func, 'sine and cosine');
+    reuse_block(blk, cos_name, 'built-in/outport', 'Port', num2str(cos_port), 'Position', [500 190 530 210]);
 end
 
 %lookup for sine/cos
+depth = '2^double(depth_bits)';
 s = '';
 if( strcmp(func, 'sine') || strcmp(func, 'sine and cosine') ),
     if strcmp(neg_sin, 'on') , s = '-'; end    
-    init_vec = sprintf('%ssin(2*pi*(0:(%s))/(%s))',s,'2^depth_bits-1','2^depth_bits');   
+    init_vec = sprintf('%ssin(2*pi*(0:%s-1)/%s)', s, depth, depth);
 else 
     if( strcmp(neg_cos, 'on') ), s = '-'; end
-    init_vec = sprintf('%scos(2*pi*(0:(%s))/(%s))',s,'2^depth_bits-1','2^depth_bits');   
+    init_vec = sprintf('%scos(2*pi*(0:%s-1)/%s)', s, depth, depth);
 end
 
-bin_pt = 'bit_width-1';
-if(strcmp(symmetric, 'on')), bin_pt = 'bit_width-2'; end
+bin_pt = 'double(bit_width)-1';
+if(strcmp(symmetric, 'on')), bin_pt = 'double(bit_width)-2'; end
 reuse_block(blk, 'rom0', 'xbsIndex_r4/ROM', ...
-    'depth', '2^depth_bits', 'initVector', init_vec, ...
-    'latency', 'bram_latency', 'n_bits', 'bit_width', ...
+    'depth', depth, 'initVector', init_vec, ...
+    'latency', 'double(bram_latency)', 'n_bits', 'double(bit_width)', ...
     'bin_pt', bin_pt, ...
     'Position', [180 120 240 160]);
 
@@ -113,11 +114,11 @@ add_line(blk, 'rom0/1', [dest,'/1']);
 if strcmp(func, 'sine and cosine'),
     s = '';
     if( strcmp(neg_cos, 'on') ), s = '-'; end
-    init_vec = sprintf('%scos(2*pi*(0:(%s))/(%s))',s,'2^depth_bits-1','2^depth_bits');   
+    init_vec = sprintf('%scos(2*pi*(0:%s-1)/%s)', s, depth, depth);
 
     reuse_block(blk, 'rom1', 'xbsIndex_r4/ROM', ...
-        'depth', '2^depth_bits', 'initVector', init_vec, ...
-        'latency', 'bram_latency', 'n_bits', 'bit_width', ...
+        'depth', depth, 'initVector', init_vec, ...
+        'latency', 'double(bram_latency)', 'n_bits', 'double(bit_width)', ...
         'bin_pt', bin_pt, ...
         'Position', [180 180 240 220]);
     

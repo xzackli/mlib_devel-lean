@@ -26,7 +26,7 @@ Local Oscillator
 
 Summary 
 --------
-Generates an oscillating sine and cosine.
+Generates an oscillating negative sine and cosine.
 
 Mask Parameters 
 ----------------
@@ -42,7 +42,7 @@ Mask Parameters
 +-----------------------+------------------+------------------------------------------+
 | Counter Bitwidth      | counter\_width   | Bitwidth of the internal counter.        |
 +-----------------------+------------------+------------------------------------------+
-| Latency               | latency          | The latency of the block.                |
+| Latency               | csp\_latency     | The latency of the block.                |
 +-----------------------+------------------+------------------------------------------+
 
 Ports 
@@ -51,7 +51,7 @@ Ports
 +--------+-------+-------------------------------+---------------------------------------------------------------+
 | Port   | Dir   | Data Type                     | Description                                                   |
 +========+=======+===============================+===============================================================+
-| sin    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | Sine of the current phase, which is given by the counter.     |
+| sin    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | Negative sine of the current phase from the counter.          |
 +--------+-------+-------------------------------+---------------------------------------------------------------+
 | cos    | OUT   | Fix\_(n\_bits)\_(n\_bits-1)   | Cosine of the current phase, which is given by the counter.   |
 +--------+-------+-------------------------------+---------------------------------------------------------------+
@@ -60,6 +60,6 @@ Description
 -------------
 Usage 
 ^^^^^^
-This block generates the sine and cosine of an oscillator with
+This block generates the negative sine and cosine of an oscillator with
 user-defined spacing (based on ``counter_step`` and ``counter_width``)
 and bitwidth.

@@ -4,9 +4,6 @@ function feedback_osc_init(blk, varargin)
   check_mask_type(blk, 'feedback_osc');
 
   % Set default vararg values.
-  % reg_retiming is not an actual parameter of this block, but it is included
-  % in defaults so that same_state will return false for blocks drawn prior to
-  % adding reg_retiming='on' to some of the underlying Delay blocks.
   defaults = { ...
     'n_bits', 18, ...           %reference and output resolution
     'n_bits_rotation', 25, ...  %rotation vector resolution DSP48Es can do 25x18 multiplies
@@ -23,10 +20,12 @@ function feedback_osc_init(blk, varargin)
     'overflow', 'Saturate', ...
     'async', 'on', ... %TODO make optional
     'misc', 'on', ... %TODO make optional
+    'init_version', 5, ...
+    'vmc_parameter_version', 1, ...
   };
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
+  state = {'defaults', defaults, varargin{:}};
+  if same_state_exact(blk, state{:}), return, end
 
   n_bits                  = get_var('n_bits','defaults', defaults, varargin{:});
   n_bits_rotation         = get_var('n_bits_rotation','defaults', defaults, varargin{:});
@@ -45,7 +44,32 @@ function feedback_osc_init(blk, varargin)
   async                   = get_var('async','defaults', defaults, varargin{:});
   misc                    = get_var('misc','defaults', defaults, varargin{:});
 
-  delete_lines(blk);
+  % Recheck this request even if feedback preflight fails before rewiring.
+  invalidate_state(blk);
+
+  %default state in library
+  if n_bits == 0 || n_bits_rotation == 0
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
+    clean_blocks(blk);
+    set_param(blk, 'AttributesFormatString', '');
+    save_state(blk, state{:});
+    return;
+  end
+
+  % The reference ROM packs cosine and negative sine into one uint64.
+  validateattributes(n_bits, {'numeric'}, {'scalar', 'real', 'integer', 'positive', '<=', 32}, ...
+    mfilename, 'reference coefficient bit width');
+  n_bits = double(n_bits);
+  n_bits_rotation = double(n_bits_rotation);
+  phase_initial = double(phase_initial);
+  phase_step_bits = double(phase_step_bits);
+  phase_steps_bits = double(phase_steps_bits);
+  ref_values_bits = double(ref_values_bits);
+  bram_latency = double(bram_latency);
+  mult_latency = double(mult_latency);
+  add_latency = double(add_latency);
+  conv_latency = double(conv_latency);
 
   if ref_values_bits < 1,
     clog('There must be at least 2^1 (=2) calibration locations for the feedback_osc, forcing 1',{log_group, 'error'});
@@ -74,14 +98,15 @@ function feedback_osc_init(blk, varargin)
     end
   end
 
-  %default state in library
-  if n_bits == 0 | n_bits_rotation == 0,
-    clean_blocks(blk);
-    set_param(blk, 'AttributesFormatString', '');
-    save_state(blk, 'defaults', defaults, varargin{:});  
-    return; 
+  max_bram_latency = wcl - mux_latency;
+  if bram_latency > max_bram_latency
+    error('feedback_osc_init:InvalidBramLatency', ...
+      'The BRAM latency must not exceed %d clocks for this configuration.', max_bram_latency);
   end
-  
+
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
+
   reuse_block(blk, 'sync', 'built-in/Inport', 'Port', '1', 'Position', [5 853 35 867]);
  
   if strcmp(async, 'on'), reuse_block(blk, 'en', 'built-in/Inport', 'Port', '2', 'Position', [5 768 35 782]);
@@ -120,7 +145,7 @@ function feedback_osc_init(blk, varargin)
   add_line(blk,'offset/1','concat/2');
   
   reuse_block(blk, 'dconcat', 'xbsIndex_r4/Delay', ...
-    'reg_retiming', 'on', 'latency', num2str(wcl - bram_latency - mux_latency), ... 
+    'reg_retiming', 'on', 'latency', num2str(max_bram_latency - bram_latency), ...
     'Position', [320 371 680 389]);
   add_line(blk, 'concat/1', 'dconcat/1');
 
@@ -171,15 +196,8 @@ function feedback_osc_init(blk, varargin)
 
   vals = doubles2unsigned([cos_vals',sin_vals'], n_bits, bin_pt, n_bits*2);
 
-  initVector = mat2str(vals');
-
-  reuse_block(blk, 'reference_values', 'xbsIndex_r4/ROM', ...
-          'depth', ['2^(',num2str(ref_values_bits),'+',num2str(wcl_bits),')'], ...
-          'initVector', initVector, 'arith_type', 'Unsigned',...
-          'distributed_mem', bram, 'latency', num2str(bram_latency), ...
-          'n_bits', num2str(n_bits*2), 'bin_pt', '0', 'optimize', 'Speed', ...
-          'Position', [735 338 820 422]);
-  add_line(blk,'dconcat/1','reference_values/1');
+  reference_values = unsigned_coeff_rom(blk, 'reference_values', vals, n_bits*2, ...
+    num2str(bram_latency), bram, 'dconcat/1', [735 338 820 422]);
 
   % this register guarantees a delay of at least 1 between writes to an address and
   % a read from that location
@@ -236,7 +254,7 @@ function feedback_osc_init(blk, varargin)
           'n_inputs', '2', 'n_bits', mat2str([n_bits, n_bits]), 'mux_latency', num2str(mux_latency), ...
           'cmplx', 'off', 'misc', 'off', 'Position', [875 167 915 593]);
   add_line(blk, 'sel_replicate/1', 'outmux/1');
-  add_line(blk, 'reference_values/1', 'outmux/2');
+  add_line(blk, reference_values, 'outmux/2');
   add_line(blk, 'cmult/1', 'outmux/3');
   add_line(blk, 'outmux/1', 'working_values/2', 'autorouting', 'on');
     
@@ -296,13 +314,8 @@ function feedback_osc_init(blk, varargin)
   end
 
   clean_blocks(blk);
-  args = {'n_bits', n_bits, 'n_bits_rotation', n_bits_rotation, 'phase_initial', phase_initial, ...
-    'phase_step_bits', phase_step_bits, 'phase_steps_bits', phase_steps_bits, ...
-    'ref_values_bits', ref_values_bits, 'bram_latency', bram_latency, 'mult_latency', mult_latency, ...
-    'add_latency', add_latency, 'conv_latency', conv_latency, 'bram', bram, 'quantization', quantization};
-
   fmtstr = sprintf('%d cal vals',2^(wcl_bits+ref_values_bits));
   set_param(blk, 'AttributesFormatString', fmtstr);
-  save_state(blk, 'defaults', defaults, args{:});
+  save_state(blk, state{:});
 end % feedback_osc_init
 

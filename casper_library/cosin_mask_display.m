@@ -1,0 +1,35 @@
+function display_code = cosin_mask_display()
+% Icon commands shared by new cosin masks and migrated instances.
+  lines = { ...
+    'if table_bits ~= 0'
+    '  color(''black'');'
+    '  port_label(''input'', 1, ''theta'');'
+    '  misc_input = 2;'
+    '  if exist(''indep_theta'', ''var'') && strcmp(indep_theta, ''on'')'
+    '    port_label(''input'', 2, ''theta2'');'
+    '    misc_input = 3;'
+    '  end'
+    '  misc_output = 2;'
+    '  if strcmp(output0, output1)'
+    '    port_label(''output'', 1, [output0,''0'']);'
+    '    port_label(''output'', 2, [output1,''1'']);'
+    '    misc_output = 3;'
+    '  else'
+    '    port_label(''output'', 1, output0);'
+    '    if ~strcmp(output1, ''none'')'
+    '      port_label(''output'', 2, output1);'
+    '      misc_output = 3;'
+    '    end'
+    '  end'
+    '  if strcmp(misc, ''on'')'
+    '    port_label(''input'', misc_input, ''misci'');'
+    '    port_label(''output'', misc_output, ''misco'');'
+    '  end'
+    '  latency = double(add_latency) + double(mux_latency) + double(conv_latency) + double(bram_latency) + double(neg_latency) + double(mux_latency);'
+    '  if exist(''floating_point'', ''var'') && (any(strcmpi(floating_point, {''on'', ''1''})) || isequal(double(floating_point), 1))'
+    '    latency = latency + double(conv_latency);'
+    '  end'
+    '  disp([''z^{-'', num2str(latency), ''}''], ''texmode'', ''on'');'
+    'end'};
+  display_code = strjoin(lines, newline);
+end

@@ -59,28 +59,30 @@ function coeff_gen_init(blk, varargin)
     'n_bits_rotation', 25, ...
     'quantization', 'Round  (unbiased: Even Values)', ...
     'reg_retiming', 'on', ...
+    'init_version', 4, ...
+    'vmc_parameter_version', 1, ...
   };
 
   check_mask_type(blk, 'coeff_gen');
   if same_state(blk, 'defaults', defaults, varargin{:}), return, end
   clog('coeff_gen_init post same_state',{'trace', 'coeff_gen_init_debug'});
-  munge_block(blk, varargin{:});
 
-  FFTSize           = get_var('FFTSize', 'defaults', defaults, varargin{:});
-  Coeffs            = get_var('Coeffs', 'defaults', defaults, varargin{:});
-  coeff_bit_width   = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
-  StepPeriod        = get_var('StepPeriod', 'defaults', defaults, varargin{:});
+  % Normalize local arithmetic operands while preserving the saved mask arguments.
+  FFTSize           = double(get_var('FFTSize', 'defaults', defaults, varargin{:}));
+  Coeffs            = double(get_var('Coeffs', 'defaults', defaults, varargin{:}));
+  coeff_bit_width   = double(get_var('coeff_bit_width', 'defaults', defaults, varargin{:}));
+  StepPeriod        = double(get_var('StepPeriod', 'defaults', defaults, varargin{:}));
   async             = get_var('async', 'defaults', defaults, varargin{:});
   misc              = get_var('misc', 'defaults', defaults, varargin{:});
-  bram_latency      = get_var('bram_latency', 'defaults', defaults, varargin{:});
-  mult_latency      = get_var('mult_latency', 'defaults', defaults, varargin{:});
-  add_latency       = get_var('add_latency', 'defaults', defaults, varargin{:});
-  conv_latency      = get_var('conv_latency', 'defaults', defaults, varargin{:});
-  coeffs_bit_limit  = get_var('coeffs_bit_limit', 'defaults', defaults, varargin{:});
+  bram_latency      = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+  mult_latency      = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+  add_latency       = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+  conv_latency      = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
+  coeffs_bit_limit  = double(get_var('coeffs_bit_limit', 'defaults', defaults, varargin{:}));
   coeff_sharing     = get_var('coeff_sharing', 'defaults', defaults, varargin{:});
   coeff_decimation  = get_var('coeff_decimation', 'defaults', defaults, varargin{:});
   coeff_generation  = get_var('coeff_generation', 'defaults', defaults, varargin{:});
-  cal_bits          = get_var('cal_bits', 'defaults', defaults, varargin{:});
+  cal_bits          = double(get_var('cal_bits', 'defaults', defaults, varargin{:}));
   n_bits_rotation   = get_var('n_bits_rotation', 'defaults', defaults, varargin{:});
   floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
@@ -90,24 +92,25 @@ function coeff_gen_init(blk, varargin)
 
   decimation_limit_bits = 6; %do not allow decimation below this many coefficients
 
-  delete_lines(blk);
-  
-  % Check for floating point
-  if floating_point == 1
-      if float_type == 2
-          float_type_sel = 'custom';
-          coeff_bit_width = exp_width + frac_width;
-      else
-          float_type_sel = 'single';
-          exp_width = 8;
-          frac_width = 24;
-          coeff_bit_width = exp_width + frac_width;
-      end
-  else
-      float_type_sel = 'single';
-      exp_width = 8;
-      frac_width = 24;
+  % The parent can receive evaluated mask values or their dialog tokens.
+  float_enable = 'off';
+  float_type_sel = 'single';
+  if isequal(floating_point, 1) || any(strcmpi(floating_point, {'on', '1'}))
+    float_enable = 'on';
+    if isequal(float_type, 2) || any(strcmpi(float_type, {'custom', '2'}))
+      float_type_sel = 'custom';
+    end
   end
+  if strcmp(float_type_sel, 'single')
+    exp_width = 8;
+    frac_width = 24;
+  end
+  if strcmp(float_enable, 'on')
+    coeff_bit_width = double(exp_width) + double(frac_width);
+  end
+
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   %default case for library storage, do nothing
   if FFTSize == 0,
@@ -447,7 +450,7 @@ function coeff_gen_init(blk, varargin)
         'fraction', num2str(multiple_bits), ...
         'table_bits', num2str(table_bits), ...
         'n_bits', num2str(coeff_bit_width), 'bin_pt', num2str(coeff_bit_width-1), ...
-        'floating_point', floating_point, ...
+        'floating_point', float_enable, ...
         'float_type', float_type_sel, ...
         'exp_width', num2str(exp_width), ...
         'frac_width', num2str(frac_width), ...
@@ -554,7 +557,7 @@ function coeff_gen_init(blk, varargin)
         reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
             'cnt_type', 'Free Running', 'start_count', '0', 'cnt_by_val', '1', ...
             'arith_type', 'Unsigned', 'n_bits', num2str(StepPeriod), ...
-            'implentation', 'Fabric', 'use_behavioral_HDL', 'on', ...
+            'implementation', 'Fabric', 'use_behavioral_HDL', 'on', ...
             'bin_pt', '0', 'rst', 'on', 'en', async, 'Position', [80 45 120 85]);
         add_line(blk, 'rst/1', 'counter/1');
 
@@ -571,10 +574,10 @@ function coeff_gen_init(blk, varargin)
           add_line(blk, 'counter/1', 'concat1/1');
           add_line(blk, 'en/1', 'concat1/2');
           add_line(blk, 'concat1/1', 'relational/1');
-          len = 'StepPeriod+1';
+          len = 'double(StepPeriod)+1';
         else
           add_line(blk, 'counter/1','relational/1');
-          len = 'StepPeriod';         
+          len = 'double(StepPeriod)';
         end
         reuse_block(blk, 'constant', 'xbsIndex_r4/Constant', ...
           'const', ['(2^(',len,'))-1'], 'arith_type', 'Unsigned', ...

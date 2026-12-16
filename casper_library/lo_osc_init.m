@@ -22,7 +22,7 @@
 
 function lo_osc_init(blk,varargin)
 
-defaults = {};
+defaults = {'vmc_parameter_version', 1};
 check_mask_type(blk, 'lo_osc');
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 munge_block(blk, varargin{:});
@@ -54,13 +54,13 @@ reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
 %forces counter to be larger than 3 bits so
 %that RAM has more than 2 bit address to prevent error
 if(counter_width < 3),
-    count = 'counter_width+2';
+    count = 'double(counter_width)+2';
     set_param([blk,'/counter'], 'n_bits', count, ...
-      'start_count', 'counter_start*4', 'cnt_by_val', 'counter_step*4');
+      'start_count', 'double(counter_start)*4', 'cnt_by_val', 'double(counter_step)*4');
 else
-    count = 'counter_width';
+    count = 'double(counter_width)';
     set_param([blk,'/counter'],'n_bits', count, ... 
-      'start_count','counter_start', 'cnt_by_val', 'counter_step');
+      'start_count', 'double(counter_start)', 'cnt_by_val', 'double(counter_step)');
 end
 
 reuse_block(blk, 'sincos', 'casper_library_downconverter/sincos', ...

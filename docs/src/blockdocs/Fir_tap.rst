@@ -33,13 +33,13 @@ by 1 cycle,
 Mask Parameters 
 ----------------
 
-+----------------+------------+------------------------------------------+
-| Parameter      | Variable   | Description                              |
-+================+============+==========================================+
-| Factor         | factor     | The value that multiplies both inputs.   |
-+----------------+------------+------------------------------------------+
-| Mult latency   | latency    | The latency of the multiplier.           |
-+----------------+------------+------------------------------------------+
++----------------+--------------+------------------------------------------+
+| Parameter      | Variable     | Description                              |
++================+==============+==========================================+
+| Factor         | factor       | The value that multiplies both inputs.   |
++----------------+--------------+------------------------------------------+
+| Mult latency   | csp\_latency | The latency of the multiplier.           |
++----------------+--------------+------------------------------------------+
 
 Ports 
 ------
@@ -67,4 +67,4 @@ Usage
 ``a_out`` and ``b_out`` are 1 cycle delayed versions of ``a`` and ``b``,
 respectively. ``real`` and ``imag`` are the results of ``a`` \*
 ``factor`` and ``b`` \* ``factor``, respectively. The delay from ``a``
-to ``real`` or ``b`` to ``imag`` is equal to ``latency``.
+to ``real`` or ``b`` to ``imag`` is equal to ``csp_latency``.
