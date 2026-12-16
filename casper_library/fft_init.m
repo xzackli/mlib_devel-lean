@@ -112,16 +112,35 @@ defaults = { ...
     'dsp48_adders', 'off', ...
 };
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+% Older callbacks omit max_bits. Use the value already resolved by the mask.
+if ~any(strcmp('max_bits', varargin(1:2:end))) && ...
+    any(strcmp('max_bits', get_param(blk, 'MaskNames')))
+  mask_workspace = get_param(blk, 'MaskWSVariables');
+  for k = 1:numel(mask_workspace)
+    if strcmp(mask_workspace(k).Name, 'max_bits')
+      varargin(end+1:end+2) = {'max_bits', mask_workspace(k).Value};
+      break;
+    end
+  end
+end
+
+% Include round-trip precision for stage selectors in the drawing state.
+selector_state = sprintf('[%s]|[%s]', ...
+    mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+    mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+state_args = {'defaults', defaults, varargin{:}, 'draw_version', 2, ...
+    'selector_state', selector_state};
+
+if same_state(blk, state_args{:}), return, end
 clog('fft_init post same_state', 'trace');
 check_mask_type(blk, 'fft');
 munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
-n_streams         = get_var('n_streams', 'defaults', defaults, varargin{:});
-FFTSize           = get_var('FFTSize', 'defaults', defaults, varargin{:});
-n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
-input_bit_width   = get_var('input_bit_width', 'defaults', defaults, varargin{:});
+n_streams         = double(get_var('n_streams', 'defaults', defaults, varargin{:}));
+FFTSize           = double(get_var('FFTSize', 'defaults', defaults, varargin{:}));
+n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+input_bit_width   = double(get_var('input_bit_width', 'defaults', defaults, varargin{:}));
 bin_pt_in         = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
 coeff_bit_width   = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
 async             = get_var('async', 'defaults', defaults, varargin{:});
@@ -142,7 +161,7 @@ n_bits_rotation   = get_var('n_bits_rotation', 'defaults', defaults, varargin{:}
 max_fanout        = get_var('max_fanout', 'defaults', defaults, varargin{:});
 mult_spec         = get_var('mult_spec', 'defaults', defaults, varargin{:});
 bitgrowth         = get_var('bitgrowth', 'defaults', defaults, varargin{:});
-max_bits          = get_var('max_bits', 'defaults', defaults, varargin{:});
+max_bits          = double(get_var('max_bits', 'defaults', defaults, varargin{:}));
 hardcode_shifts   = get_var('hardcode_shifts', 'defaults', defaults, varargin{:});
 shift_schedule    = get_var('shift_schedule', 'defaults', defaults, varargin{:});
 dsp48_adders      = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
@@ -191,6 +210,9 @@ end
 
 delete_lines(blk);
 
+in_names = fft_stream_ports(blk, 'Inport', 3, n_streams, 2^n_inputs, 'in', '');
+out_names = fft_stream_ports(blk, 'Outport', 2, n_streams, 2^n_inputs, 'out', '');
+
 % Add Ports
 reuse_block(blk, 'sync', 'built-in/inport', 'Position', [30 57 60 73], 'Port', '1');
 reuse_block(blk, 'shift', 'built-in/inport', 'Position', [30 12 60 28], 'Port', '2');
@@ -200,9 +222,9 @@ for s=0:n_streams-1,
   port_base = s*2^n_inputs;
   off_base = port_base;
   for n=0:2^n_inputs-1,
-    reuse_block(blk, ['in',num2str(s),num2str(n)], 'built-in/inport', ...
+    reuse_block(blk, in_names{port_base+n+1}, 'built-in/inport', ...
       'Position', [30 ytick*(off_base+n)+172 60 ytick*(off_base+n)+188], 'Port', num2str(port_base+n+3));
-    reuse_block(blk, ['out',num2str(s),num2str(n)], 'built-in/outport', ...
+    reuse_block(blk, out_names{port_base+n+1}, 'built-in/outport', ...
       'Position', [725 ytick*(off_base+n)+107 755 ytick*(off_base+n)+123], 'Port', num2str(port_base+n+2));
   end
 end
@@ -231,11 +253,11 @@ reuse_block(blk, name, 'casper_library_ffts/fft_biplex', ...
     'coeff_sharing', coeff_sharing, ...
     'coeff_decimation', coeff_decimation, ...
     'max_fanout', num2str(max_fanout), ...
-    'mult_spec', mat2str(mults_biplex), ...
+    'mult_spec', mat2str(mults_biplex, 17), ...
     'bitgrowth', bitgrowth, ...
     'max_bits', num2str(max_bits), ...
     'hardcode_shifts', hardcode_shifts, ...
-    'shift_schedule', mat2str(shifts_biplex), ...
+    'shift_schedule', mat2str(shifts_biplex, 17), ...
     'dsp48_adders', dsp48_adders);
 add_line(blk, 'sync/1', [name,'/1']);
 add_line(blk, 'shift/1', [name,'/2']);
@@ -243,7 +265,7 @@ add_line(blk, 'shift/1', [name,'/2']);
 for s=0:n_streams-1,
   port_base = s*2^n_inputs;
   for n=0:2^n_inputs-1,
-    add_line(blk, ['in',num2str(s), num2str(n),'/1'], ['fft_biplex/',num2str(3+port_base+n)]);
+    add_line(blk, [in_names{port_base+n+1}, '/1'], ['fft_biplex/',num2str(3+port_base+n)]);
   end
 end
 
@@ -252,7 +274,9 @@ reuse_block(blk, 'of_or', 'xbsIndex_r4/Logical', ...
   'logical_function', 'OR', ...
   'inputs', '2', ...
   'latency', '1');
-add_line(blk, [name,'/',num2str(2+n_streams*2^n_inputs)], ['of_or/2']);
+biplex_of = fft_biplex_overflow(blk, [name, '/', num2str(2+n_streams*2^n_inputs)], ...
+    n_streams, 2^n_inputs, 2, [330 200+n_streams*2^n_inputs*ytick 370 220+n_streams*2^n_inputs*ytick]);
+add_line(blk, biplex_of, 'of_or/2');
 
 %
 % Add direct FFTs
@@ -289,11 +313,11 @@ reuse_block(blk, 'fft_direct', 'casper_library_ffts/fft_direct', ...
     'cal_bits', num2str(cal_bits), ...
     'n_bits_rotation', num2str(n_bits_rotation), ...
     'max_fanout', num2str(max_fanout), ...
-    'mult_spec', mat2str(mults_direct), ...
+    'mult_spec', mat2str(mults_direct, 17), ...
     'bitgrowth', bitgrowth, ...
     'max_bits', num2str(max_bits), ...
     'hardcode_shifts', hardcode_shifts, ...
-    'shift_schedule', mat2str(shifts_direct), ...
+    'shift_schedule', mat2str(shifts_direct, 17), ...
     'dsp48_adders', dsp48_adders);
 reuse_block(blk, 'slice', 'xbsIndex_r4/Slice', ...
     'mode', 'Lower Bit Location + Width', ...
@@ -337,7 +361,7 @@ if strcmp(unscramble, 'on'),
     port_base = s*2^n_inputs;
     for n=0:2^n_inputs-1,
       add_line(blk, ['fft_direct/',num2str(port_base+n+2)], ['fft_unscrambler/',num2str(port_base+n+2)]);
-      add_line(blk, ['fft_unscrambler/',num2str(port_base+n+2)], ['out',num2str(s),num2str(n),'/1']);
+      add_line(blk, ['fft_unscrambler/',num2str(port_base+n+2)], [out_names{port_base+n+1}, '/1']);
     end
   end
 else
@@ -345,7 +369,7 @@ else
   for s = 0:n_streams-1,
     port_base = s*2^n_inputs;
     for n=0:2^n_inputs-1,
-        add_line(blk, ['fft_direct/',num2str(port_base+n+2)], ['out',num2str(s),num2str(n),'/1']);
+        add_line(blk, ['fft_direct/',num2str(port_base+n+2)], [out_names{port_base+n+1}, '/1']);
     end
   end
 end
@@ -376,5 +400,5 @@ clean_blocks(blk);
 
 fmtstr = sprintf('%d stages\n(%d,%d)\n%s\n%s', FFTSize, input_bit_width, coeff_bit_width, quantization, overflow);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting fft_init','trace');

@@ -58,9 +58,10 @@ defaults = { ...
     'dsp48_adders', 'off', ...
     'reg_retiming', 'on', ...
 };
+state_args = {'defaults', defaults, 'draw_version', 1, 'vmc_parameter_version', 1, varargin{:}};
 
 % Skip init script if mask state has not changed.
-if same_state(blk, 'defaults', defaults, varargin{:}), return; end
+if same_state(blk, state_args{:}), return; end
 
 % Verify that this is the right mask for the block.
 check_mask_type(blk, 'bi_real_unscr_2x');
@@ -83,13 +84,27 @@ dsp48_adders  = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 if FFTSize == 0 | n_inputs == 0,
   delete_lines(blk);
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   return;
 end
+
+FFTSize = double(FFTSize);
+n_inputs = double(n_inputs);
+n_bits = double(n_bits);
+bin_pt = double(bin_pt);
+bram_latency = double(bram_latency);
+add_latency = double(add_latency);
+conv_latency = double(conv_latency);
+output_latency = add_latency + conv_latency + 1;
 
 % Generate reorder maps.
 map_even = bit_reverse(0:2^(FFTSize-1)-1, FFTSize-1);
 map_odd = bit_reverse(2^(FFTSize-1)-1:-1:0, FFTSize-1);
+% Single-buffer order two has one fewer input pipeline cycle.
+even_order_two = compute_order(map_even) == 2;
+odd_order_two = compute_order(map_odd) == 2;
+even_latency = 1 + (even_order_two && ~odd_order_two);
+odd_latency = 1 + (odd_order_two && ~even_order_two);
 
 %%%%%%%%%%%%%%%%%%
 % Start drawing! %
@@ -118,19 +133,19 @@ reuse_block(blk, 'pol24_out', 'built-in/outport', ...
 %
 
 reuse_block(blk, 'reorder_even', 'casper_library_reorder/reorder', ...
-    'Position', [100 82 175 158], 'map', mat2str(map_even));
+    'Position', [100 82 175 158], 'map', mat2str(map_even), 'map_latency', num2str(even_latency));
 add_line(blk, 'sync/1', 'reorder_even/1');
 add_line(blk, 'even/1', 'reorder_even/3');
 
 reuse_block(blk, 'reorder_odd', 'casper_library_reorder/reorder', ...
-    'Position', [100 207 175 283], 'map', mat2str(map_odd));
+    'Position', [100 207 175 283], 'map', mat2str(map_odd), 'map_latency', num2str(odd_latency));
 add_line(blk, 'sync/1', 'reorder_odd/1');
 add_line(blk, 'odd/1', 'reorder_odd/3');
 
 for name = {'even', 'odd'},
   set_param([blk,'/reorder_',name{1}], ...
     'n_inputs', '1', 'bram_latency', num2str(bram_latency), ...
-    'map_latency', '1', 'double_buffer', '0', 'bram_map', bram_map);
+    'double_buffer', '0', 'bram_map', bram_map);
 end
 
 if strcmp(async, 'on'),
@@ -246,7 +261,7 @@ add_line(blk, 'd0/1', 'mux/2');
 reuse_block(blk, 'sync_delay', 'xbsIndex_r4/Delay', ...
     'Position', [485 15 515 35], ...
     'ShowName', 'on', ...
-    'latency', 'add_latency + conv_latency + 1', ...
+    'latency', num2str(output_latency), ...
     'reg_retiming', 'on');
 add_line(blk, 'sync_delay/1', 'sync_out/1');
 
@@ -264,7 +279,7 @@ if strcmp(async, 'on'),
 
   reuse_block(blk, 'en_delay', 'xbsIndex_r4/Delay', ...
       'Position', [485 60 515 80], ...
-      'latency', 'add_latency + conv_latency + 1', ...
+      'latency', num2str(output_latency), ...
       'reg_retiming', 'on');
   add_line(blk, 'reorder_even/2', 'en_delay/1');
   add_line(blk, 'en_delay/1', 'dvalid/1');
@@ -279,10 +294,10 @@ end
 reuse_block(blk, 'hilbert', 'casper_library_ffts_internal/hilbert', ...
     'Position', [475 131 525 189], ...
     'n_inputs', num2str(n_inputs), ...
-    'BitWidth', 'n_bits', ...
-    'bin_pt_in', 'bin_pt', ...
-    'add_latency', 'add_latency', ...
-    'conv_latency', 'conv_latency', ...
+    'BitWidth', num2str(n_bits), ...
+    'bin_pt_in', num2str(bin_pt), ...
+    'add_latency', num2str(add_latency), ...
+    'conv_latency', num2str(conv_latency), ...
     'misc', 'off');
 
 add_line(blk, 'even_delay/1', 'hilbert/1');
@@ -299,5 +314,5 @@ clean_blocks(blk);
 %%%%%%%%%%%%%%%%%%%
 
 % Save block state to stop repeated init script runs.
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 

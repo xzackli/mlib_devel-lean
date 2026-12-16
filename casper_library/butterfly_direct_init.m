@@ -95,6 +95,7 @@ function butterfly_direct_init(blk, varargin)
       'use_embedded', 'off', ...
       'hardcode_shifts', 'off', ...
       'dsp48_adders', 'off', ...
+      'block_version', 3, ...
       'init_version', 1, ... % Redraw older blocks that may have cached incomplete wiring.
   };
 
@@ -160,22 +161,9 @@ function butterfly_direct_init(blk, varargin)
     pipeline_add_en = 'off';      
   end
   
-  floating_point = isequal(floating_point, true) || isequal(floating_point, 1) || strcmp(floating_point, 'on');
-  if floating_point
-      float_en = 'on';
-  else
-      float_en = 'off';  
-  end
-  
-  if isequal(float_type, 2) || strcmp(float_type, 'custom')
-      float_type_sel = 'custom';
-  else
-      float_type_sel = 'single';
-      exp_width = 8;
-      frac_width = 24;
-  end
+  [floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+      fft_float_format(floating_point, float_type, exp_width, frac_width);
 
-  
   use_dsp48_adders = strcmp(dsp48_adders, 'on');
   if floating_point || use_dsp48_adders
     add_implementation = 'DSP48 core';

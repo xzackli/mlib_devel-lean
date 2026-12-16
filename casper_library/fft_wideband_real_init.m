@@ -132,10 +132,14 @@ defaults = { ...
     'dsp48_adders', 'off', ...
 };
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-clog('fft_wideband_real_init post same_state', 'trace');
+% Include round-trip precision for stage selectors in the drawing state.
+selector_state = sprintf('[%s]|[%s]', ...
+    mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+    mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+state_args = {'defaults', defaults, varargin{:}, 'draw_version', 4, ...
+    'selector_state', selector_state};
+
 check_mask_type(blk, 'fft_wideband_real');
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 n_streams             = get_var('n_streams', 'defaults', defaults, varargin{:});
@@ -175,36 +179,44 @@ hardcode_shifts       = get_var('hardcode_shifts', 'defaults', defaults, varargi
 shift_schedule        = get_var('shift_schedule', 'defaults', defaults, varargin{:});
 dsp48_adders          = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 
-% bin_pt_in == -1 is a special case for backwards compatibility
-if bin_pt_in == -1
-  bin_pt_in = input_bit_width - 1;
-  set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
+FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
+n_inputs = positive_dimension(n_inputs, mfilename, 'n_inputs');
+n_streams = positive_dimension(n_streams, mfilename, 'n_streams');
+if FFTSize - n_inputs < 2
+    error('REAL FFT: the biplex child requires at least two stages.');
+end
+lanes_per_stream = 2^n_inputs;
+total_lanes = n_streams * lanes_per_stream;
+if mod(total_lanes, 4) ~= 0
+    error('REAL FFT: the total number of input lanes must be a multiple of four.');
+end
+
+% For one direct stage the output is already in the desired order.
+if n_inputs == 1
+    unscramble = 'off';
+end
+if strcmp(unscramble, 'on') && (FFTSize-1 < 2*(n_inputs-1) || n_inputs-1 >= FFTSize-3)
+    error('REAL FFT: FFTSize and n_inputs do not yield a supported unscrambler geometry.');
+end
+
+if same_state(blk, state_args{:}), return, end
+clog('fft_wideband_real_init post same_state', 'trace');
+
+[floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+    fft_float_format(floating_point, float_type, exp_width, frac_width);
+munge_block(blk, varargin{:});
+if floating_point
+    input_bit_width = exp_width + frac_width;
+    bin_pt_in = 0;
+    bitgrowth = 'off';
+elseif bin_pt_in == -1
+    % Legacy fixed-point masks use -1 for input_bit_width - 1.
+    bin_pt_in = input_bit_width - 1;
+    set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
 end
 
 ytick = 45;
-
-% If the number of inputs are equal to 1 using the unscrambler is unnecessary
-% since the "unscrambled" channel order is the same as the scrambled.
-
-if n_inputs==1
-    unscramble='off';
-end
-
-% validate input fields
-[temp, mult_spec] = multiplier_specification(mult_spec, FFTSize, blk);
-clear temp;
-
-% Check the number of simultaneous serial ffts we need to do.
-% It needs to be a multiple of 4 since the underlying
-% FFT core can handle 2 complex ffts (= 4 real FFTs) at a time
-
-total_number_of_in_mod=mod((2^n_inputs)*n_streams,4);
-if total_number_of_in_mod ~=0,
-    error_string = sprintf('REAL FFT: Number of inputs multiplied by number of simultaneous streams must be at multiple of4!');
-    clog(error_string, {'error', 'fft_wideband_real_init_debug'});
-    error(error_string);
-    return;
-end
+[~, mult_spec] = multiplier_specification(mult_spec, FFTSize, blk);
 
 % split up multiplier specification
 mults_biplex(1 : FFTSize - n_inputs) = mult_spec(1 : FFTSize - n_inputs);
@@ -234,26 +246,8 @@ end
 % Delete all wires.
 delete_lines(blk);
 
-% Check for floating point
-if floating_point == 1
-    float_en = 'on';
-    if float_type == 2
-        float_type_sel = 'custom';
-        input_bit_width = frac_width + exp_width;
-    else
-        float_type_sel = 'single';
-        exp_width = 8;
-        frac_width = 24;
-        input_bit_width = frac_width + exp_width;
-    end
-else
-    float_en = 'off';
-    float_type_sel = 'single';
-    exp_width = 8;
-    frac_width = 24;
-    
-end
-
+in_names = fft_stream_ports(blk, 'Inport', 3, n_streams, 2^n_inputs, 'in', '');
+out_names = fft_stream_ports(blk, 'Outport', 2, n_streams, 2^(n_inputs-1), 'out', '');
 
 %
 % Add some input and output ports.
@@ -282,7 +276,7 @@ for s=0:n_streams-1,
   port_base = s*(2^(n_inputs-1));
   off_base = s*(2^(n_inputs-1))*ytick;
   for n=0:2^(n_inputs-1)-1,
-    reuse_block(blk, ['out',num2str(s),num2str(n)], 'built-in/outport', ...
+    reuse_block(blk, out_names{port_base+n+1}, 'built-in/outport', ...
         'Position', [925 127+off_base+(ytick*n) 955 143+off_base+(ytick*n)], ...
         'Port', num2str(port_base+n+2));
   end %for s
@@ -306,9 +300,14 @@ reuse_block(blk, 'in_del_sync_4x', 'casper_library_delays/pipeline', ...
     'csp_latency', num2str(input_latency));
 add_line(blk, 'sync/1', 'in_del_sync_4x/1');
 
+reuse_block(blk, 'in_del_shift_4x', 'casper_library_delays/pipeline', ...
+    'Position', [95 48 145 68], 'ShowName', 'off', ...
+    'csp_latency', num2str(input_latency));
+add_line(blk, 'shift/1', 'in_del_shift_4x/1');
+
 %add biplex_real_4x block
 
-n_input_biplex = n_streams*2^(n_inputs-2);
+n_input_biplex = total_lanes / 4;
 % Add a biplex block.
 
 
@@ -350,13 +349,13 @@ reuse_block(blk, 'fft_biplex_real_4x', 'casper_library_ffts/fft_biplex_real_4x',
     'coeff_sharing', coeff_sharing, ...
     'coeff_decimation', coeff_decimation, ...
     'max_fanout', num2str(max_fanout), ...
-    'mult_spec', mat2str(mults_biplex), ...
+    'mult_spec', mat2str(mults_biplex, 17), ...
     'bitgrowth', bitgrowth, ...
     'max_bits', num2str(max_bits), ...
     'hardcode_shifts', hardcode_shifts, ...
-    'shift_schedule', mat2str(shifts_biplex), ...
+    'shift_schedule', mat2str(shifts_biplex, 17), ...
     'dsp48_adders', dsp48_adders);
-add_line(blk, 'shift/1', 'fft_biplex_real_4x/2');
+add_line(blk, 'in_del_shift_4x/1', 'fft_biplex_real_4x/2');
 add_line(blk, 'in_del_sync_4x/1', 'fft_biplex_real_4x/1'); 
 
 % Add a sync_out delay for the first biplex block only.
@@ -415,11 +414,11 @@ reuse_block(blk, 'fft_direct', 'casper_library_ffts/fft_direct', ...
     'cal_bits', num2str(cal_bits), ...
     'n_bits_rotation', num2str(n_bits_rotation), ...
     'max_fanout', num2str(max_fanout), ...
-    'mult_spec', mat2str(mults_direct), ...
+    'mult_spec', mat2str(mults_direct, 17), ...
     'bitgrowth', bitgrowth, ...
     'max_bits', num2str(max_bits), ...
     'hardcode_shifts', hardcode_shifts, ...
-    'shift_schedule', mat2str(shifts_direct), ...
+    'shift_schedule', mat2str(shifts_direct, 17), ...
     'dsp48_adders', dsp48_adders);
 add_line(blk, 'del_sync_4x/1', 'fft_direct/1');
 
@@ -493,7 +492,7 @@ if strcmp(unscramble, 'on'),
         'csp_latency', num2str(biplex_direct_latency));
       add_line(blk, ['fft_direct/', num2str(port_base+n+1)], [dir_delay,'/1']);
       add_line(blk, [dir_delay,'/1'], ['fft_unscrambler/', num2str(port_base/2+n+1)]);
-      add_line(blk, ['fft_unscrambler/', num2str(port_base/2+n+1)], ['out', num2str(s),num2str(n-1), '/1']);
+      add_line(blk, ['fft_unscrambler/', num2str(port_base/2+n+1)], [out_names{port_base/2+n}, '/1']);
     end
   end %for s
 else
@@ -501,7 +500,7 @@ else
   for s = 0:n_streams-1,
     base = s*2^n_inputs;
     for n=1:2^(n_inputs-1),
-      add_line(blk, ['fft_direct/', num2str(1+base+n)], ['out', num2str(s), num2str(n-1), '/1']);
+      add_line(blk, ['fft_direct/', num2str(1+base+n)], [out_names{base/2+n}, '/1']);
     end
   end
 end
@@ -511,16 +510,18 @@ end
 %
 
 reuse_block(blk, 'slice', 'xbsIndex_r4/Slice', ...
-    'Position', [95 52 145 68], 'ShowName', 'off', ...
+    'Position', [150 52 195 68], 'ShowName', 'off', ...
     'mode', 'Lower Bit Location + Width', 'bit0', num2str(FFTSize-n_inputs), ...
     'nbits', num2str(n_inputs));
-add_line(blk, 'shift/1', 'slice/1');
+add_line(blk, 'in_del_shift_4x/1', 'slice/1');
 add_line(blk, 'slice/1', 'fft_direct/2');
 
 reuse_block(blk, 'of_or', 'xbsIndex_r4/Logical', ...
     'Position', [680 160+(n_streams*2^n_inputs*ytick) 730 190+(n_streams*2^n_inputs*ytick)], ...
     'logical_function', 'OR', 'inputs', '2', 'latency', '1');
-add_line(blk, ['fft_biplex_real_4x/',num2str(n_streams*2^n_inputs+2)], 'of_or/2');
+biplex_of = fft_biplex_overflow(blk, ['fft_biplex_real_4x/', num2str(total_lanes+2)], ...
+    n_streams, lanes_per_stream, 4, [350 160+total_lanes*ytick 390 185+total_lanes*ytick]);
+add_line(blk, biplex_of, 'of_or/2');
 add_line(blk, ['fft_direct/', num2str(n_streams*2^n_inputs+3-1)], 'of_or/1');
 add_line(blk, 'of_or/1', 'of/1');
 
@@ -530,7 +531,7 @@ for s = 0:n_streams-1,
   port_base = s*2^n_inputs;
   for n = 0:(2^n_inputs)-1,
     % input port
-    in = ['in', num2str(s),num2str(n)];
+    in = in_names{port_base+n+1};
     reuse_block(blk, in, 'built-in/inport', ... 
       'Position', [15 207+(off_base+ytick*n) 45 227+(off_base+ytick*n)], ...
       'Port', num2str(port_base+n+3));
@@ -639,6 +640,6 @@ clean_blocks(blk);
 
 fmtstr = sprintf('%d stages\n(%d,%d)\n%s\n%s', FFTSize, input_bit_width, coeff_bit_width, quantization, overflow);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting fft_wideband_real_init','trace');
-
+end

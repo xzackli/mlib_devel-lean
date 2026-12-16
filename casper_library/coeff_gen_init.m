@@ -61,11 +61,11 @@ function coeff_gen_init(blk, varargin)
     'quantization', 'Round  (unbiased: Even Values)', ...
     'reg_retiming', 'on', ...
     'init_version', 4, ...
-    'vmc_parameter_version', 1, ...
   };
+  state_args = {'defaults', defaults, 'vmc_parameter_version', 3, varargin{:}};
 
   check_mask_type(blk, 'coeff_gen');
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  if same_state(blk, state_args{:}), return, end
   clog('coeff_gen_init post same_state',{'trace', 'coeff_gen_init_debug'});
 
   % Normalize local arithmetic operands while preserving the saved mask arguments.
@@ -87,8 +87,8 @@ function coeff_gen_init(blk, varargin)
   n_bits_rotation   = get_var('n_bits_rotation', 'defaults', defaults, varargin{:});
   floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
-  exp_width         = get_var('exp_width', 'defaults', defaults, varargin{:});
-  frac_width        = get_var('frac_width', 'defaults', defaults, varargin{:}); 
+  exp_width         = double(get_var('exp_width', 'defaults', defaults, varargin{:}));
+  frac_width        = double(get_var('frac_width', 'defaults', defaults, varargin{:}));
   quantization      = get_var('quantization', 'defaults', defaults, varargin{:});
 
   decimation_limit_bits = 6; %do not allow decimation below this many coefficients
@@ -99,7 +99,7 @@ function coeff_gen_init(blk, varargin)
     delete_lines(blk);
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting coeff_gen_init',{'coeff_gen_init_debug','trace'});
     return;
   end
@@ -347,9 +347,9 @@ function coeff_gen_init(blk, varargin)
         end
 
         %
-        % determine if we need to store coefficients in BRAM
+        % A zero-clock coefficient read must use distributed memory.
 
-        if coeffs_volume > 2^coeffs_bit_limit, coeffs_bram = 'on';
+        if bram_latency > 0 && coeffs_volume > 2^coeffs_bit_limit, coeffs_bram = 'on';
         else, coeffs_bram = 'off';
         end
 
@@ -386,6 +386,7 @@ function coeff_gen_init(blk, varargin)
       if explicit_table
         phases = phase_indices / 2^FFTSize;
         use_bram = coeffs_volume > 2^coeffs_bit_limit;
+        use_bram = use_bram && bram_latency > 0;
         [lookup_misc, coefficient_src] = draw_explicit_lookup(blk, phases, coeff_bit_width, ...
             float_format, can_pack, double(bram_latency), lookup_latency, use_bram, lookup_misc_in);
       else
@@ -487,7 +488,7 @@ function coeff_gen_init(blk, varargin)
       end
 
       coeffs_volume = 2^(pipeline_delay_bits+cal_bits) * osc_coeff_bit_width * 2;
-      if coeffs_volume > 2^coeffs_bit_limit, coeffs_bram = 'on'; 
+      if bram_latency > 0 && coeffs_volume > 2^coeffs_bit_limit, coeffs_bram = 'on';
       else, coeffs_bram = 'off';
       end
   
@@ -547,15 +548,14 @@ function coeff_gen_init(blk, varargin)
           add_line(blk, 'counter/1', 'concat1/1');
           add_line(blk, 'en/1', 'concat1/2');
           add_line(blk, 'concat1/1', 'relational/1');
-          len = 'double(StepPeriod)+1';
         else
           add_line(blk, 'counter/1','relational/1');
-          len = 'double(StepPeriod)';
         end
+        len = StepPeriod + strcmp(async, 'on');
         reuse_block(blk, 'constant', 'xbsIndex_r4/Constant', ...
           'gui_display_data_type', 'Fixed-point', ...
-          'const', ['(2^(',len,'))-1'], 'arith_type', 'Unsigned', ...
-          'n_bits', len, 'bin_pt', '0', ...
+          'const', num2str(2^len - 1), 'arith_type', 'Unsigned', ...
+          'n_bits', num2str(len), 'bin_pt', '0', ...
           'Position', [145 102 200 128]);
         add_line(blk, 'constant/1', 'relational/2');
 
@@ -642,7 +642,7 @@ function coeff_gen_init(blk, varargin)
 
   fmtstr = sprintf('%d @ (%d,%d)', vlen, coeff_bit_width, coeff_bit_width-1);
   set_param(blk, 'AttributesFormatString', fmtstr);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting coeff_gen_init',{'trace', 'coeff_gen_init_debug'});
 
 end %coeff_gen_init

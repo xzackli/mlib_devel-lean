@@ -1,19 +1,31 @@
 % Computes the cyclic order of a permutation
-function rv = compute_order(map)
+function order = compute_order(map)
 order = 1;
-for i=1:length(map),
-    j = -1;
-    cur_order = 1;
-    while j+1 ~= i,
-        if j < 0,
-            j = map(i);
-        else,
-            j = map(j+1);
-            cur_order = cur_order + 1;
-        end
-    end
-    order = lcm(order, cur_order);
+if isempty(map)
+    return;
 end
-    
-rv = order;
-    
+
+n = numel(map);
+if ~(isnumeric(map) || islogical(map)) || ~isreal(map) || ~isvector(map)
+    error('compute_order:InvalidPermutation', 'Map must be a permutation of 0 through %d.', n-1);
+end
+map = double(map(:).');
+if ~isequal(sort(map), 0:n-1)
+    error('compute_order:InvalidPermutation', 'Map must be a permutation of 0 through %d.', n-1);
+end
+
+visited = false(1, n);
+for start = 1:n
+    if visited(start)
+        continue;
+    end
+    index = start;
+    cycle_length = 0;
+    while ~visited(index)
+        visited(index) = true;
+        cycle_length = cycle_length + 1;
+        index = map(index) + 1;
+    end
+    order = lcm(order, cycle_length);
+end
+end

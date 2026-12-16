@@ -11,18 +11,28 @@ function delay_bram_init(blk, varargin)
     'bram_latency', 2, ...
     'use_dsp48', 'off', ...
     'async', 'off', ...
-    'block_version', 2, ...
+    'block_version', 3, ...
   };
   
   check_mask_type(blk, 'delay_bram');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
-
-  DelayLen       = double(get_var('DelayLen', 'defaults', defaults, varargin{:}));
+  DelayLen       = get_var('DelayLen', 'defaults', defaults, varargin{:});
+  bram_latency   = get_var('bram_latency', 'defaults', defaults, varargin{:});
   use_dsp48      = get_var('use_dsp48', 'defaults', defaults, varargin{:});
   async          = get_var('async', 'defaults', defaults, varargin{:});
 
+  if islogical(DelayLen), DelayLen = double(DelayLen); end
+  validateattributes(DelayLen, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+      mfilename, 'DelayLen');
+  DelayLen = double(DelayLen);
+  if DelayLen ~= 0
+    [address_count, bram_latency] = delay_bram_address_count(DelayLen, bram_latency);
+    if address_count == 0
+      error('delay_bram_init: BRAM requires at least one clock of latency and two ring addresses.');
+    end
+  end
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  munge_block(blk, varargin{:});
   delete_lines(blk);
 
   %default state, do nothing 
@@ -31,16 +41,6 @@ function delay_bram_init(blk, varargin)
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting delay_bram_init',{'trace', 'delay_bram_init_debug'});
     return;
-  end
-  
-  % Check delay is at least 2 greater than bram latency.
-  % 1 greater is not allowed because it results in a counter
-  % driving the bram with max value of zero.
-  bram_latency = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
-  if (DelayLen <= bram_latency + 1)
-    clog('delay value must be greater than BRAM Latency + 1',{'error', 'delay_bram_init_debug'});
-    error('delay_bram_init: delay value must be greater than BRAM Latency + 1');
-    error('delay_bram_init: delay value(%i) must be greater than BRAM Latency(%i) + 1', DelayLen, bram_latency);
   end
   
   %input ports
@@ -73,7 +73,7 @@ function delay_bram_init(blk, varargin)
   bitwidth = max(ceil(log2(DelayLen)), 2);
   reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
     'cnt_type', 'Count Limited', 'operation', 'Up', ...
-    'cnt_to', 'double(DelayLen) - double(bram_latency) - 1', ...
+    'cnt_to', sprintf('%d', address_count-1), ...
     'start_count', '0' , 'cnt_by_val', '1', ...
     'en', async, 'use_behavioral_HDL', use_hdl, ...
     'n_bits', num2str(bitwidth), ...
@@ -86,7 +86,7 @@ function delay_bram_init(blk, varargin)
       'depth', num2str(2^bitwidth), 'initVector', '0', ...
       'distributed_mem', 'Block RAM', ...
       'write_mode', 'Read before write', 'en', async, ...
-      'optimize', 'Area', 'latency', 'bram_latency', ...
+      'optimize', 'Area', 'latency', num2str(bram_latency), ...
       'Position', [150 62 215 178]);
     add_line(blk, 'counter/1', 'ram/1');
     add_line(blk, 'din/1', 'ram/2');
@@ -129,41 +129,21 @@ function delay_bram_init(blk, varargin)
       add_line(blk, 'constant/1', 'ram/3');
     end
 
-    bram_latency_delays_only = bram_latency-1;
-    
+    data_source = 'ram/1';
     pos_shift = 0;
-    
-    for d_num = 1:bram_latency_delays_only
-       delay_num = ['d' num2str(d_num)];
-       
-       reuse_block(blk, delay_num, 'xbsIndex_r4/Delay', ...
-          'Position', [(255 + pos_shift) 113 (285 + pos_shift) 137], ...
-          'latency', '1', ...
-          'en', async, ...
-          'reg_retiming', 'on');
-     
-          if strcmp(async,'on'),
-            add_line(blk, 'en/1', [delay_num '/2']);
-          end   
-          pos_shift = pos_shift + 50;
+    for d_num = 1:bram_latency-1
+      delay_num = ['d' num2str(d_num)];
+      reuse_block(blk, delay_num, 'xbsIndex_r4/Delay', ...
+        'Position', [(255 + pos_shift) 113 (285 + pos_shift) 137], ...
+        'latency', '1', 'en', async, 'reg_retiming', 'on');
+      add_line(blk, data_source, [delay_num '/1']);
+      add_line(blk, 'en/1', [delay_num '/2']);
+      data_source = [delay_num '/1'];
+      pos_shift = pos_shift + 50;
     end
-
-    for d_num = 1:bram_latency_delays_only
-      if d_num == 1
-          add_line(blk, 'ram/1', 'd1/1');            
-      else
-          delay_num = ['d' num2str(d_num)];
-          prev_delay_num = ['d' num2str(d_num-1)];
-          add_line(blk, [prev_delay_num '/1'], [delay_num '/1']);   
-      end  
-      
-      if d_num == bram_latency_delays_only
-        reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', ...
-            'Position', [(255 + pos_shift) 113 (285 + pos_shift) 127]);
-        add_line(blk, [delay_num '/1'], 'dout/1');        
-      end
-          
-    end
+    reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', ...
+      'Position', [(255 + pos_shift) 113 (285 + pos_shift) 127]);
+    add_line(blk, data_source, 'dout/1');
     % --------------------------  End of Fix -------------------------------
   end
 

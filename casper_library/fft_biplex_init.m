@@ -116,15 +116,22 @@ defaults = { ...
     'dsp48_adders', 'off', ...
 };
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+% Include round-trip precision for stage selectors in the drawing state.
+selector_state = sprintf('[%s]|[%s]', ...
+    mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+    mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+state_args = {'defaults', defaults, varargin{:}, 'draw_version', 2, ...
+    'selector_state', selector_state};
+
+if same_state(blk, state_args{:}), return, end
 clog('fft_biplex_init post same_state', {'trace', 'fft_biplex_init_debug'});
 check_mask_type(blk, 'fft_biplex');
 munge_block(blk, varargin{:});
 
 % retrieve values from mask fields.
-n_streams         = get_var('n_streams', 'defaults', defaults, varargin{:});
-n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
-FFTSize           = get_var('FFTSize', 'defaults', defaults, varargin{:});
+n_streams         = double(get_var('n_streams', 'defaults', defaults, varargin{:}));
+n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+FFTSize           = double(get_var('FFTSize', 'defaults', defaults, varargin{:}));
 input_bit_width   = get_var('input_bit_width', 'defaults', defaults, varargin{:});
 bin_pt_in         = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
 coeff_bit_width   = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
@@ -159,6 +166,9 @@ end
 ytick = 60;
 
 delete_lines(blk);
+
+in_names = fft_stream_ports(blk, 'Inport', 3, n_streams, 2*n_inputs, 'pol', '_in');
+out_names = fft_stream_ports(blk, 'Outport', 2, n_streams, 2*n_inputs, 'pol', '_out');
 
 %
 % prepare bus creators
@@ -206,12 +216,12 @@ mult = 2;
 for s = 0:n_streams-1,
   base = s*(n_inputs*mult);
   for n = 0:(n_inputs*mult)-1,
-    in = ['pol', num2str(s), num2str(n), '_in'];
+    in = in_names{base+n+1};
     reuse_block(blk, in, 'built-in/inport', ...
       'Position', [15 73+((base+n)*ytick) 45 87+((base+n)*ytick)], ...
       'Port', num2str(3+base+n));
 
-    out = ['pol',num2str(s),num2str(n),'_out'];
+    out = out_names{base+n+1};
     reuse_block(blk, out, 'built-in/outport', ...
       'Position', [635 53+((base+n)*ytick) 665 67+((base+n)*ytick)], ...
       'Port', num2str(2+base+n));
@@ -247,11 +257,11 @@ reuse_block(blk, 'biplex_core', 'casper_library_ffts/biplex_core', ...
   'coeff_sharing', coeff_sharing, ...
   'coeff_decimation', coeff_decimation, ...
   'max_fanout', num2str(max_fanout), ...
-  'mult_spec', mat2str(mult_spec), ...
+  'mult_spec', mat2str(mult_spec, 17), ...
   'bitgrowth', bitgrowth, ...
   'max_bits', num2str(max_bits), ...
   'hardcode_shifts', hardcode_shifts, ...
-  'shift_schedule', mat2str(shift_schedule), ...
+  'shift_schedule', mat2str(shift_schedule, 17), ...
   'dsp48_adders', dsp48_adders, ...
   'Position', [250 30 335 125]);
 
@@ -289,6 +299,6 @@ clean_blocks(blk);
 
 fmtstr = sprintf('%d stages',FFTSize);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting fft_biplex_init', {'trace', 'fft_biplex_init_debug'});
 

@@ -90,17 +90,19 @@ Mask Parameters
 |                    |                    | factors at each    |                    |
 |                    |                    | stage.             |                    |
 +--------------------+--------------------+--------------------+--------------------+
-| Number of          | n\_inputs          | The number of      |                    |
-| Simultaneous       |                    | parallel time      |                    |
-| Inputs: (2^?)      |                    | samples which are  |                    |
-|                    |                    | presented to the   |                    |
-|                    |                    | FFT core each      |                    |
-|                    |                    | clock. This must   |                    |
-|                    |                    | be at least        |                    |
-|                    |                    | 2\ :sup:`2`. The   |                    |
-|                    |                    | number of output   |                    |
-|                    |                    | ports is half of   |                    |
-|                    |                    | this value.        |                    |
+| Number of          | n\_inputs          | Each stream takes  |                    |
+| Simultaneous       |                    | 2\ :sup:`n_inputs` |                    |
+| Inputs: (2^?)      |                    | samples per clock. |                    |
+|                    |                    | Across all streams |                    |
+|                    |                    | the total must be  |                    |
+|                    |                    | divisible by four. |                    |
+|                    |                    | Two lanes per      |                    |
+|                    |                    | stream require an  |                    |
+|                    |                    | even stream count. |                    |
+|                    |                    | Each stream has    |                    |
+|                    |                    | half as many       |                    |
+|                    |                    | output lanes as    |                    |
+|                    |                    | input lanes.       |                    |
 +--------------------+--------------------+--------------------+--------------------+
 | Unscramble output  | unscramble         | The FFT inherently |                    |
 | (ie, put channels  |                    | produces data in   |                    |
@@ -414,6 +416,13 @@ Ports
 |                |                |                | bit is the     |                |
 |                |                |                | flag for input |                |
 |                |                |                | stream 0 etc.  |                |
+|                |                |                | With two input |                |
+|                |                |                | lanes per      |                |
+|                |                |                | stream, a      |                |
+|                |                |                | biplex group   |                |
+|                |                |                | overflow sets  |                |
+|                |                |                | both streams'  |                |
+|                |                |                | flags.         |                |
 +----------------+----------------+----------------+----------------+----------------+
 
 Description 

@@ -37,14 +37,14 @@ function hilbert_init(blk, varargin)
     'conv_latency', 1, ...
     'misc', 'off', ...
   };
+  state_args = {'defaults', defaults, 'draw_version', 4, 'vmc_parameter_version', 1, varargin{:}};
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  if same_state(blk, state_args{:}), return, end
   check_mask_type(blk, 'hilbert');
-  munge_block(blk, varargin{:});
 
   % Retrieve values from mask fields.
-  n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
-  BitWidth          = get_var('BitWidth', 'defaults', defaults, varargin{:});
+  n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+  BitWidth          = double(get_var('BitWidth', 'defaults', defaults, varargin{:}));
   bin_pt_in         = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
   floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
@@ -54,30 +54,36 @@ function hilbert_init(blk, varargin)
   conv_latency      = get_var('conv_latency', 'defaults', defaults, varargin{:});
   misc              = get_var('misc', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
-
-  
-  if floating_point == 1
-    float_en = 'on';
-    BitWidth = exp_width + frac_width;
-    bin_pt_in = 0;
-  else
-    float_en = 'off';  
-  end
-
-  if float_type == 2
-    float_type_sel = 'custom';
-  else
-    float_type_sel = 'single';
-  end
-  
   %default setup for library
   if n_inputs == 0,
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting hilbert_init',{'trace','hilbert_init_debug'});
     return;
   end
+
+  [floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+      fft_float_format(floating_point, float_type, exp_width, frac_width);
+
+  if floating_point
+    validateattributes(exp_width, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', 2}, ...
+        mfilename, 'exp_width');
+    validateattributes(frac_width, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', 2}, ...
+        mfilename, 'frac_width');
+    if islogical(add_latency), add_latency = double(add_latency); end
+    validateattributes(add_latency, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+        mfilename, 'add_latency');
+    BitWidth = exp_width + frac_width;
+    bin_pt_in = 0;
+  elseif isnumeric(bin_pt_in) || islogical(bin_pt_in)
+    bin_pt_in = double(bin_pt_in);
+  end
+  add_latency = double(add_latency);
+  conv_latency = double(conv_latency);
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   %
   % input ports
@@ -123,45 +129,40 @@ function hilbert_init(blk, varargin)
   % do the addition and subtraction
   %
 
-  reuse_block(blk, 'add_even_real', 'casper_library_bus/bus_addsub', 'opmode', '0', 'Position', [255 29 300 76]);
-  reuse_block(blk, 'sub_odd_imag', 'casper_library_bus/bus_addsub', 'opmode', '1', 'Position', [255 104 300 151]);
-  reuse_block(blk, 'sub_even_imag', 'casper_library_bus/bus_addsub', 'opmode', '1', 'Position', [255 179 300 226]);
-  reuse_block(blk, 'add_odd_real', 'casper_library_bus/bus_addsub', 'opmode', '0', 'Position', [255 254 300 301]);
-
-  
-  for name = {'add_even_real', 'sub_odd_imag', 'sub_even_imag', 'add_odd_real'};
-    set_param([blk,'/',name{1}], ...
+  names = {'add_even_real', 'sub_odd_imag', 'sub_even_imag', 'add_odd_real'};
+  operands_a = {'bus_expand_a/1', 'bus_expand_b/1', 'bus_expand_a/2', 'bus_expand_a/2'};
+  operands_b = {'bus_expand_b/1', 'bus_expand_a/1', 'bus_expand_b/2', 'bus_expand_b/2'};
+  for index = 1:numel(names)
+    name = names{index};
+    subtract = index == 2 || index == 3;
+    position = [255 29 300 76] + [0 75 0 75]*(index-1);
+    if floating_point
+      name = ['fp_', name];
+      names{index} = name;
+      hilbert_float_add(blk, name, position, n_inputs, exp_width, frac_width, subtract, add_latency);
+    else
+      reuse_block(blk, name, 'casper_library_bus/bus_addsub', ...
+          'opmode', num2str(subtract), 'Position', position, ...
           'n_bits_a', mat2str(repmat(BitWidth, 1, n_inputs)), 'bin_pt_a', num2str(bin_pt_in), 'type_a', '1', ...
           'n_bits_b', mat2str(repmat(BitWidth, 1, n_inputs)), 'bin_pt_b', num2str(bin_pt_in), 'type_b', '1', ...
-          'floating_point', float_en, ...
-          'float_type', float_type_sel, ...
-          'exp_width', num2str(exp_width), ...
-          'frac_width', num2str(frac_width), ...   
+          'floating_point', float_en, 'float_type', float_type_sel, ...
+          'exp_width', num2str(exp_width), 'frac_width', num2str(frac_width), ...
           'n_bits_out', mat2str(repmat(BitWidth+1, 1, n_inputs)), 'bin_pt_out', num2str(bin_pt_in), 'type_out', '1', ...
-          'cmplx', 'off', 'misc', 'off', 'csp_latency', 'add_latency', ...%'add_implementation', 'DSP48 core', ...
+          'cmplx', 'off', 'misc', 'off', 'csp_latency', num2str(add_latency), ...
           'quantization', '0', 'overflow', '0');
+    end
+    add_line(blk, operands_a{index}, [name, '/1']);
+    add_line(blk, operands_b{index}, [name, '/2']);
   end
 
-  
-  
-  add_line(blk,'bus_expand_a/1','add_even_real/1');
-  add_line(blk,'bus_expand_b/1','add_even_real/2');
-  add_line(blk,'bus_expand_a/1','sub_odd_imag/2');
-  add_line(blk,'bus_expand_b/1','sub_odd_imag/1');
-  add_line(blk,'bus_expand_a/2','sub_even_imag/1');
-  add_line(blk,'bus_expand_b/2','sub_even_imag/2');
-  add_line(blk,'bus_expand_a/2','add_odd_real/1');
-  add_line(blk,'bus_expand_b/2','add_odd_real/2');
-  
   % 
   % join components for common operations
   %
 
   reuse_block(blk, 'Concat', 'xbsIndex_r4/Concat', 'num_inputs', '4', 'Position', [330 20 360 315]);
-  add_line(blk,'add_even_real/1','Concat/1');
-  add_line(blk,'sub_odd_imag/1','Concat/2');
-  add_line(blk,'sub_even_imag/1','Concat/3');
-  add_line(blk,'add_odd_real/1','Concat/4');
+  for index = 1:numel(names)
+    add_line(blk, [names{index}, '/1'], ['Concat/', num2str(index)]);
+  end
 
   if floating_point
       %
@@ -177,16 +178,16 @@ function hilbert_init(blk, varargin)
       
   else
       reuse_block(blk, 'bus_scale', 'casper_library_bus/bus_scale', ...
-              'n_bits_in', mat2str(repmat(BitWidth+1, 1, n_inputs*4)), 'bin_pt_in', 'bin_pt_in', 'type_in', '1', ...
+              'n_bits_in', mat2str(repmat(BitWidth+1, 1, n_inputs*4)), 'bin_pt_in', num2str(bin_pt_in), 'type_in', '1', ...
               'scale_factor', '-1', 'misc', 'off', 'cmplx', 'off', ...
               'Position', [380 156 420 184]);
       add_line(blk,'Concat/1','bus_scale/1');
 
       reuse_block(blk, 'bus_convert', 'casper_library_bus/bus_convert', ...
-              'n_bits_in', mat2str(repmat(BitWidth+1, 1, n_inputs*4)), 'bin_pt_in', 'bin_pt_in+1', ...
-              'n_bits_out', num2str(BitWidth), 'bin_pt_out', 'bin_pt_in', ...
-              'quantization', '2', 'overflow', '0', ... %TODO Wrap for overflow?  
-              'cmplx', 'off', 'of', 'off', 'csp_latency', 'conv_latency', 'misc', 'off', ...
+              'n_bits_in', mat2str(repmat(BitWidth+1, 1, n_inputs*4)), 'bin_pt_in', [num2str(bin_pt_in), '+1'], ...
+              'n_bits_out', num2str(BitWidth), 'bin_pt_out', num2str(bin_pt_in), ...
+              'quantization', '2', 'overflow', '1', ...
+              'cmplx', 'off', 'of', 'off', 'csp_latency', num2str(conv_latency), 'misc', 'off', ...
               'Position', [440 156 480 184]);
       add_line(blk,'bus_scale/1','bus_convert/1');      
 
@@ -250,16 +251,14 @@ function hilbert_init(blk, varargin)
   if strcmp(misc, 'on'),
     reuse_block(blk, 'misci', 'built-in/Inport', 'Port', '3', 'Position', [25 348 55 362]);
 
-    if floating_point
-        reuse_block(blk, 'dmisc', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-          'latency', 'add_latency', 'Position', [380 344 420 366]);
-        add_line(blk,'misci/1', 'dmisc/1');        
-    else
-        reuse_block(blk, 'dmisc', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-          'latency', 'add_latency+conv_latency', 'Position', [380 344 420 366]);
-        add_line(blk,'misci/1', 'dmisc/1');        
+    hilbert_latency = add_latency;
+    if ~floating_point
+      hilbert_latency = hilbert_latency + conv_latency;
     end
-    
+    reuse_block(blk, 'dmisc', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
+        'latency', num2str(hilbert_latency), 'Position', [380 344 420 366]);
+    add_line(blk, 'misci/1', 'dmisc/1');
+
     reuse_block(blk, 'misco', 'built-in/Outport', 'Port', '3', 'Position', [735 348 765 362]);
     add_line(blk,'dmisc/1', 'misco/1');
 
@@ -270,6 +269,6 @@ function hilbert_init(blk, varargin)
   clean_blocks(blk);
 
   % Save block state to stop repeated init script runs.
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
 end % hilbert_init
 

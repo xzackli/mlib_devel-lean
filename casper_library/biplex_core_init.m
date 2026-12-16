@@ -79,10 +79,14 @@ function biplex_core_init(blk, varargin)
       'dsp48_adders', 'off', ...
   };
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  clog('biplex_core_init post same_state',{'trace', 'biplex_core_init_debug'});
+  % Include round-trip precision for stage selectors in the drawing state.
+  selector_state = sprintf('[%s]|[%s]', ...
+      mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+      mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+  state_args = {'defaults', defaults, varargin{:}, 'draw_version', 2, ...
+      'selector_state', selector_state};
+
   check_mask_type(blk, 'biplex_core');
-  munge_block(blk, varargin{:});
 
   % Retrieve values from mask fields.
   n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -117,29 +121,46 @@ function biplex_core_init(blk, varargin)
 
   %default case for library, clean block
   if FFTSize == 0 | n_inputs == 0,
+    if same_state(blk, state_args{:}), return, end
+    munge_block(blk, varargin{:});
     delete_lines(blk);
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting biplex_core_init','trace');
     return;
   end
 
+  FFTSize = double(FFTSize);
+  bram_latency = double(bram_latency);
   if FFTSize < 2,
       clog('biplex_core_init.m: Biplex FFT must have length of at least (2^)2',{'error', 'biplex_core_init_debug'});
       error('biplex_core_init.m: Biplex FFT must have length of at least (2^)2.');
   end
 
+  [floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+      fft_float_format(floating_point, float_type, exp_width, frac_width);
+  if floating_point
+    input_bit_width = exp_width + frac_width;
+    bin_pt_in = 0;
+    bitgrowth = 'off';
+  elseif strcmp(bitgrowth, 'on')
+    validateattributes(max_bits, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '>=', input_bit_width}, ...
+        mfilename, 'max_bits');
+  end
+
+  if same_state(blk, state_args{:}), return, end
+  clog('biplex_core_init post same_state',{'trace', 'biplex_core_init_debug'});
   % Validate retained selectors before deleting the existing connections.
   stage_mult_spec = multiplier_specification(mult_spec, FFTSize, blk);
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   % bin_pt_in == -1 is a special case for backwards compatibility
   if bin_pt_in == -1
     bin_pt_in = input_bit_width - 1;
     set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
   end
-
-  delete_lines(blk);
 
   reuse_block(blk, 'sync', 'built-in/inport', 'Port', '1', 'Position', [15 108 45 122]);
   reuse_block(blk, 'shift', 'built-in/inport', 'Port', '2', 'Position', [15 213 45 227]);
@@ -158,9 +179,8 @@ function biplex_core_init(blk, varargin)
   % create/delete stages
   for stage = 1:FFTSize,
 
-      % If delays are longer than BRAM threshold and  longer than bram_latency,
-      % then implement in BRAM
-      if FFTSize - stage  > delays_bit_limit && 2^(FFTSize - stage) > num2str(bram_latency)
+      % Block RAM must have at least one read clock.
+      if bram_latency >= 1 && FFTSize - stage > delays_bit_limit && 2^(FFTSize - stage) > bram_latency
         delays_bram = 'on';
       else
         delays_bram = 'off';
@@ -188,18 +208,6 @@ function biplex_core_init(blk, varargin)
       else position = [120*stage, 32, 120*stage+95, 148];
       end
 
-      if floating_point == 1
-        float_en = 'on';
-      else
-        float_en = 'off';  
-      end
-
-      if float_type == 2
-        float_type_sel = 'custom';
-      else
-        float_type_sel = 'single';
-      end
-      
       reuse_block(blk, stage_name, 'casper_library_ffts/fft_stage_n', ...
           'n_inputs', num2str(n_inputs), ... 
           'Position', position, ...
@@ -275,7 +283,7 @@ function biplex_core_init(blk, varargin)
 
   fmtstr = sprintf('%d stages', FFTSize);
   set_param(blk, 'AttributesFormatString', fmtstr);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting biplex_core_init', {'trace', 'biplex_core_init_debug'});
 
 end %function

@@ -82,9 +82,7 @@ defaults = { ...
     'async', 'on', ...
 };
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'fft_unscrambler');
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 n_streams           = get_var('n_streams', 'defaults', defaults, varargin{:});
@@ -102,10 +100,27 @@ async               = get_var('async', 'defaults', defaults, varargin{:});
 ytick = 40;
 
 % Validate input fields.
+FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
+n_inputs = positive_dimension(n_inputs, mfilename, 'n_inputs');
+n_streams = positive_dimension(n_streams, mfilename, 'n_streams');
+if FFTSize < 2*n_inputs
+    error('FFT Unscrambler: FFTSize must be at least twice n_inputs.');
+end
+
 
 if (n_inputs >= FFTSize - 2),
     error('FFT Unscrambler: 2^n_inputs must be < 2^(FFT size-2).');
 end
+
+[floating_point, ~, ~, exp_width, frac_width] = ...
+    fft_float_format(floating_point, float_type, exp_width, frac_width);
+if floating_point
+    n_bits_in = exp_width + frac_width;
+else
+    n_bits_in = double(n_bits_in);
+end
+
+if same_state(blk, 'defaults', defaults, 'draw_version', 2, varargin{:}), return, end
 
 if (2^(FFTSize-1) * (FFTSize-1) >= 2^coeffs_bit_limit) && (2^(FFTSize-1) >= bram_latency),
     % if we are addressing more than one BRAM in reorder, add extra latency for mux on output of mapping core
@@ -126,21 +141,11 @@ for n=0:2^n_inputs-1,
 end
 map_str = mat2str(map_mat);
 
+munge_block(blk, varargin{:});
 delete_lines(blk);
 
-% Check for floating point
-if floating_point == 1
-    if float_type == 2
-        n_bits_in = frac_width + exp_width;
-    else
-        exp_width = 8;
-        frac_width = 24;
-        n_bits_in = frac_width + exp_width;
-    end
-else
-    exp_width = 8;
-    frac_width = 24;
-end
+in_names = fft_stream_ports(blk, 'Inport', 2, n_streams, 2^n_inputs, 'in', '');
+out_names = fft_stream_ports(blk, 'Outport', 2, n_streams, 2^n_inputs, 'out', '');
 
 % Add ports
 reuse_block(blk, 'sync', 'built-in/inport', 'Position', [30 43 60 57], 'Port', '1');
@@ -181,13 +186,13 @@ for s=0:n_streams-1,
     port_base = s*2^n_inputs;
     off_base = ytick*n*n_streams;
 
-    in = ['in',num2str(s),num2str(n)];
+    in = in_names{port_base+n+1};
     reuse_block(blk, in, 'built-in/inport', ...
       'Position', [30 off_base+(ytick*s)+83 60 off_base+(ytick*s)+97], 'Port', num2str(port_base+n+2));
     bus = ['bus',num2str(n)];
     add_line(blk, [in,'/1'], [bus,'/',num2str(s+1)]);
 
-    out = ['out',num2str(s),num2str(n)];
+    out = out_names{port_base+n+1};
     reuse_block(blk, out, 'built-in/outport', ...
       'Position', [600 off_base+(ytick*s)+123 630 off_base+(ytick*s)+137], 'Port', num2str(port_base+n+2));
     debus = ['debus', num2str(n)];
@@ -259,4 +264,4 @@ clean_blocks(blk);
 
 fmtstr = sprintf('FFTSize=%d, n_inputs=%d', FFTSize, n_inputs);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, 'defaults', defaults, 'draw_version', 2, varargin{:});

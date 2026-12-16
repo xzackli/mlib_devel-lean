@@ -111,7 +111,7 @@ defaults = { ...
     'floating_point', 'off', ...
     'float_type', 'single', ...
     'exp_width', 8, ...
-    'frac_width', 24 ...    
+    'frac_width', 24, ...
     'cal_bits', 1, ...
     'n_bits_rotation', 25, ...
     'max_fanout', 4, ...
@@ -128,10 +128,14 @@ defaults = { ...
 xtick = 300;
 ytick = 100;
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-clog('fft_direct_init post same_state','trace');
+% Include round-trip precision for stage selectors in the drawing state.
+selector_state = sprintf('[%s]|[%s]', ...
+    mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+    mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+state_args = {'defaults', defaults, varargin{:}, 'draw_version', 2, ...
+    'selector_state', selector_state};
+
 check_mask_type(blk, 'fft_direct');
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 n_streams         = get_var('n_streams', 'defaults', defaults, varargin{:});
@@ -171,19 +175,33 @@ shift_schedule    = get_var('shift_schedule', 'defaults', defaults, varargin{:})
 dsp48_adders      = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 
 
-if floating_point == 1
-  float_en = 'on';
+[floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+    fft_float_format(floating_point, float_type, exp_width, frac_width);
+if floating_point
   input_bit_width = exp_width + frac_width;
   bin_pt_in = 0;
-else
-  float_en = 'off';  
+  bitgrowth = 'off';
 end
 
-if float_type == 2
-  float_type_sel = 'custom';
+% Compute each width once for both the butterfly and the slices it drives.
+FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
+n_streams = positive_dimension(n_streams, mfilename, 'n_streams');
+input_bit_width = positive_dimension(input_bit_width, mfilename, 'input_bit_width');
+if strcmp(bitgrowth, 'on')
+  max_bits = positive_dimension(max_bits, mfilename, 'max_bits');
+  validateattributes(max_bits, {'double'}, {'>=', input_bit_width}, mfilename, 'max_bits');
 else
-  float_type_sel = 'single';
+  max_bits = input_bit_width;
 end
+% Slice offsets and widths must fit the primitive's signed integer fields.
+if 2^FFTSize * n_streams * min(max_bits, input_bit_width+FFTSize) > double(intmax('int32'))
+  error('fft_direct: packed butterfly bus exceeds the supported Slice width.');
+end
+stage_widths = min(max_bits, input_bit_width + (0:FFTSize));
+
+if same_state(blk, state_args{:}), return, end
+clog('fft_direct_init post same_state','trace');
+munge_block(blk, varargin{:});
 
 % bin_pt_in == -1 is a special case for backwards compatibility
 if bin_pt_in == -1
@@ -195,6 +213,9 @@ end
 stage_mult_spec = multiplier_specification(mult_spec, FFTSize, blk);
 
 delete_lines(blk);
+
+in_names = fft_stream_ports(blk, 'Inport', 3, n_streams, 2^FFTSize, 'in', '');
+out_names = fft_stream_ports(blk, 'Outport', 2, n_streams, 2^FFTSize, 'out', '');
 
 
 % Add ports
@@ -226,17 +247,13 @@ end
 
 %debus outputs of final stage
 for n=0:2^FFTSize-1,
-  if strcmp(bitgrowth, 'on'), n_bits = min(max_bits, input_bit_width*FFTSize);
-  else, n_bits = input_bit_width;
-  end
-
   src = inputs(mod(n,2)+1);
   debus = [src, 'debus', num2str(FFTSize-1), '_', num2str(floor(n/2))];
   clog(['adding ',debus], 'fft_direct_init_debug');
   pos = [150+(xtick*FFTSize) (ytick*n*n_streams)+100 200+(xtick*FFTSize) (ytick*n*n_streams)+(n_streams/2*ytick)+130];
   reuse_block(blk, debus, 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of equal size', 'outputNum', num2str(n_streams), ...
-    'outputWidth', mat2str(repmat(n_bits*2, 1, n_streams)), 'outputBinaryPt', mat2str(zeros(1,n_streams)), ... 
+    'outputWidth', mat2str(repmat(2*stage_widths(end), 1, n_streams), 17), 'outputBinaryPt', mat2str(zeros(1,n_streams)), ...
     'outputArithmeticType', mat2str(zeros(1,n_streams)), 'Position', pos);
 end %for n
 
@@ -247,21 +264,21 @@ for s = 0:n_streams-1,
     port_base = s*2^FFTSize;
   
     %input data ports
-    reuse_block(blk, ['in',num2str(s), num2str(n)], 'built-in/inport', ...
+    reuse_block(blk, in_names{port_base+n+1}, 'built-in/inport', ...
       'Port', num2str(port_base+n+3), 'Position', [30 100+ytick*(off_base+s) 60 115+ytick*(off_base+s)]);
     input = inputs(floor((off_base+s)/multiple)+1);
-    add_line(blk, ['in',num2str(s), num2str(n),'/1'], [input,'bus/', num2str(mod(s+off_base,multiple)+1)]);
+    add_line(blk, [in_names{port_base+n+1}, '/1'], [input,'bus/', num2str(mod(s+off_base,multiple)+1)]);
     
     %output data ports
     output_index = bit_rev(n, FFTSize);
     off_base = output_index*n_streams;
-    reuse_block(blk, ['out',num2str(s),num2str(n)], 'built-in/outport', ...
+    reuse_block(blk, out_names{port_base+n+1}, 'built-in/outport', ...
       'Port', num2str(port_base+n+2), 'Position', [xtick*(FFTSize+1/4)+150 100+ytick*(off_base+s) xtick*(FFTSize+1/4)+180 115+ytick*(off_base+s)]);
 
     %connect debus to output 
     src = inputs(mod(output_index,2)+1);
     debus = [src, 'debus', num2str(FFTSize-1), '_', num2str(floor(output_index/2))];
-    add_line(blk, [debus, '/',num2str(s+1)], ['out',num2str(s), num2str(n),'/1']);
+    add_line(blk, [debus, '/',num2str(s+1)], [out_names{port_base+n+1}, '/1']);
   end %for n
 end %for s 
 
@@ -309,10 +326,6 @@ end %for
 
 % debus outputs of butterflies
 for stage=0:FFTSize-1,
-
-  if strcmp(bitgrowth, 'off'), n_bits = input_bit_width;
-  else, %TODO
-  end
 
   if (strcmp(hardcode_shifts, 'on') && (shift_schedule(stage+1) == 1)), downshift = 'on';
   else, downshift = 'off';
@@ -365,16 +378,11 @@ for stage=0:FFTSize-1,
       butterfly = ['butterfly', num2str(stage), '_', num2str(floor(n/multiple))];
       clog(['adding ',butterfly], 'fft_direct_init_debug');
 
-      %if growing bits pre-calculate for every stage
-      if strcmp(bitgrowth, 'on'), 
-        n_bits_stage_in = min(max_bits, input_bit_width + stage);
-        %if we are going to go above the max limit stop growing and revert to shifting
-        if (n_bits_stage_in+1) > max_bits, bitgrowth_stage = 'off';
-        else, bitgrowth_stage = 'on';
-        end
-      else, 
-        n_bits_stage_in = input_bit_width; 
-        bitgrowth_stage = bitgrowth; 
+      n_bits_stage_in = stage_widths(stage+1);
+      if stage_widths(stage+2) > n_bits_stage_in
+        bitgrowth_stage = 'on';
+      else
+        bitgrowth_stage = 'off';
       end
 
       pos = [(xtick*stage)+220 (ytick*n*n_streams*2)+100 (xtick*stage)+300 (ytick*((n*2*n_streams)+multiple-1))+175];
@@ -468,9 +476,7 @@ for stage=0:FFTSize-1,
     
     %time to split output of current stage
     if stage < (FFTSize-1) && mod(n, multiple/2) == 0,
-      if strcmp(bitgrowth, 'on'), n_bits_debus = min(max_bits, n_bits_stage_in+1)*2*multiple/2;
-      else, n_bits_debus = n_bits_stage_in*2*multiple/2;
-      end
+      n_bits_debus = stage_widths(stage+2)*multiple;
 
       src = num2str(inputs(mod(floor(n/(multiple/2)),2)+1));
       debus = [src, 'debus', num2str(stage), '_', num2str(floor(n/multiple))];
@@ -478,7 +484,7 @@ for stage=0:FFTSize-1,
       pos = [90+(xtick*(stage+1)) (ytick*n*2*n_streams)+100 120+(xtick*(stage+1)) (ytick*(n_streams*(n*2)+multiple/2-1))+130];
       reuse_block(blk, debus, 'casper_library_flow_control/bus_expand', ...
         'mode', 'divisions of equal size', 'outputNum', '2', ...
-        'outputWidth', mat2str(repmat(n_bits_debus*n_streams, 1, 2)), 'outputBinaryPt', mat2str(zeros(1,2)), ... 
+        'outputWidth', mat2str(repmat(n_bits_debus*n_streams, 1, 2), 17), 'outputBinaryPt', mat2str(zeros(1,2)), ...
         'outputArithmeticType', mat2str(zeros(1,2)), 'Position', pos);
 
       add_line(blk, [butterfly,'/',num2str(mod(floor(n/(multiple/2)),2)+1)], [debus,'/1']);
@@ -505,5 +511,5 @@ end
 fmtstr = sprintf('stages [%s] of %d\n[%d,%d]\n%s\n%s', stages, ...
   actual_fft_size,  input_bit_width, coeff_bit_width, quantization, overflow);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting fft_direct_init','trace');

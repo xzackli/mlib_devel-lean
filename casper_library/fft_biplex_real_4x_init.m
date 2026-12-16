@@ -86,16 +86,14 @@ defaults = { ...
     'dsp48_adders', 'off', ...
 };
 
-% Skip init script if mask state has not changed.
-if same_state(blk, 'defaults', defaults, varargin{:}), return; end
+% Include round-trip precision for stage selectors in the drawing state.
+selector_state = sprintf('[%s]|[%s]', ...
+    mat2str(get_var('mult_spec', 'defaults', defaults, varargin{:}), 17), ...
+    mat2str(get_var('shift_schedule', 'defaults', defaults, varargin{:}), 17));
+state_args = {'defaults', defaults, varargin{:}, 'draw_version', 2, ...
+    'selector_state', selector_state};
 
-clog('fft_biplex_real_4x_init post same_state',{'trace','fft_biplex_real_4x_init_debug'});
-
-% Verify that this is the right mask for the block.
 check_mask_type(blk, 'fft_biplex_real_4x');
-
-% Disable link if state changes from default.
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 n_inputs            = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -130,14 +128,33 @@ dsp48_adders        = get_var('dsp48_adders', 'defaults', defaults, varargin{:})
 
 %default empty for storage in library
 if n_inputs == 0 || FFTSize == 0,
+  if same_state(blk, state_args{:}), return; end
+  munge_block(blk, varargin{:});
   delete_lines(blk);
   clean_blocks(blk);
   set_param(blk, 'AttributesFormatString', '');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting fft_biplex_real_4x_init',{'trace', 'fft_biplex_real_4x_init_debug'});
   return;
 end
 
+FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
+n_inputs = double(n_inputs);
+frame_delay = 2^(FFTSize-1);
+[address_count, bram_latency] = delay_bram_address_count(frame_delay, bram_latency);
+if same_state(blk, state_args{:}), return; end
+
+[floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+    fft_float_format(floating_point, float_type, exp_width, frac_width);
+if floating_point
+  input_bit_width = exp_width + frac_width;
+  bin_pt_in = 0;
+  bitgrowth = 'off';
+else
+  input_bit_width = double(input_bit_width);
+end
+
+munge_block(blk, varargin{:});
 
 % bin_pt_in == -1 is a special case for backwards compatibility
 if bin_pt_in == -1
@@ -151,16 +168,14 @@ clear temp;
 
 % Derive useful values.
 
-% The delay to be implemented (2^(FFTSize-1)) must be at least 2 greater than
-% the bram latency to be implemented with a bram delay. Otherwise the
-% counter on the bram delay block ends up with a width of zero bits
-if (2^(FFTSize-1) * 2*input_bit_width * n_inputs >= 2^delays_bit_limit) && (2^(FFTSize-1) >= (bram_latency+2)),
+% Only request BRAM when the delay meets the size and address-ring limits.
+if frame_delay * 2 * input_bit_width * n_inputs >= 2^double(delays_bit_limit) && address_count > 0
     bram_delays = 'on';
 else
     bram_delays = 'off';
 end
 
-if (2^(FFTSize-1) * (FFTSize-1) >= 2^coeffs_bit_limit) && (2^(FFTSize-1) >= bram_latency),
+if (frame_delay * (FFTSize-1) >= 2^double(coeffs_bit_limit)) && (frame_delay >= bram_latency),
     bram_map = 'on';
 else
     bram_map = 'off';
@@ -187,7 +202,7 @@ reuse_block(blk, 'odd_bussify', 'casper_library_flow_control/bus_create', ...
 % prepare bus splitters
 %
 
-if strcmp(bitgrowth,'on'), n_bits_out = min(input_bit_width+FFTSize, max_bits);
+if strcmp(bitgrowth,'on'), n_bits_out = min(input_bit_width+FFTSize, double(max_bits));
 else n_bits_out = input_bit_width;
 end
 
@@ -249,21 +264,6 @@ end
 %
 
   % Check if floating point is being used
-  if floating_point == 1
-      float_en = 'on';
-  else
-      float_en = 'off';  
-  end
-  
-  if float_type == 2
-      float_type_sel = 'custom';
-  else
-      float_type_sel = 'single';
-      exp_width = 8;
-      frac_width = 24;
-  end
-
-
 reuse_block(blk, 'biplex_core', 'casper_library_ffts/biplex_core', ...
     'Position', [250 30 335 125], ...
     'n_inputs', num2str(n_inputs), ...
@@ -289,11 +289,11 @@ reuse_block(blk, 'biplex_core', 'casper_library_ffts/biplex_core', ...
     'coeff_sharing', coeff_sharing, ...
     'coeff_decimation', coeff_decimation, ...
     'max_fanout', num2str(max_fanout), ...
-    'mult_spec', mat2str(mult_spec), ...
+    'mult_spec', mat2str(mult_spec, 17), ...
     'bitgrowth', bitgrowth, ...
     'max_bits', num2str(max_bits), ...
     'hardcode_shifts', hardcode_shifts, ...
-    'shift_schedule', mat2str(shift_schedule), ...
+    'shift_schedule', mat2str(shift_schedule, 17), ...
     'dsp48_adders', dsp48_adders);
 
 add_line(blk, 'sync/1', 'biplex_core/1');
@@ -320,9 +320,9 @@ reuse_block(blk, 'bi_real_unscr_4x', 'casper_library_ffts_internal/bi_real_unscr
     'float_type', float_type_sel, ...
     'exp_width', num2str(exp_width), ...
     'frac_width', num2str(frac_width), ...        
-    'add_latency', 'add_latency', ...
-    'conv_latency', 'conv_latency', ...
-    'bram_latency', 'bram_latency', ...
+    'add_latency', num2str(add_latency), ...
+    'conv_latency', num2str(conv_latency), ...
+    'bram_latency', num2str(bram_latency), ...
     'bram_map', bram_map, ...
     'bram_delays', bram_delays, ...
     'dsp48_adders', dsp48_adders, ...
@@ -356,7 +356,7 @@ fmtstr = sprintf('%d stages\n[%d,%d]\n%s\n%s', ...
 set_param(blk, 'AttributesFormatString', fmtstr);
 
 % Save block state to stop repeated init script runs.
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 
 clog('exiting fft_biplex_real_4x_init',{'trace','fft_biplex_real_4x_init_debug'});
 

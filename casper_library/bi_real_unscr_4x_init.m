@@ -63,15 +63,10 @@ defaults = { ...
     'dsp48_adders', 'off', ...
     'async', 'off', ...
 };
-
-% Skip init script if mask state has not changed.
-if same_state(blk, 'defaults', defaults, varargin{:}), return; end
+state_args = {'defaults', defaults, 'draw_version', 4, 'vmc_parameter_version', 1, varargin{:}};
 
 % Verify that this is the right mask for the block.
 check_mask_type(blk, 'bi_real_unscr_4x');
-
-% Disable link if state changes from default.
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 n_inputs        = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -90,17 +85,45 @@ bram_delays     = get_var('bram_delays', 'defaults', defaults, varargin{:});
 dsp48_adders    = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 async           = get_var('async', 'defaults', defaults, varargin{:});
 
-if FFTSize == 0 | n_inputs == 0,
+if FFTSize == 0 || n_inputs == 0,
+  if same_state(blk, state_args{:}), return; end
+  munge_block(blk, varargin{:});
   delete_lines(blk);
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   return;
 end
 
+FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
+n_inputs = double(n_inputs);
+frame_delay = 2^(FFTSize-1);
+[address_count, bram_latency] = delay_bram_address_count(frame_delay, bram_latency);
+delay_src = 'delay_srl';
+delay_params = {'DelayLen', num2str(frame_delay), 'async', async};
+if strcmp(bram_delays, 'on') || frame_delay > 52
+  if address_count > 0
+    delay_src = 'delay_bram';
+    delay_params(end+1:end+2) = {'bram_latency', num2str(bram_latency)};
+  elseif strcmp(bram_delays, 'on')
+    error('bi_real_unscr_4x: BRAM requires at least one clock of latency and two ring addresses.');
+  end
+end
+
+if same_state(blk, state_args{:}), return; end
+
+[floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+    fft_float_format(floating_point, float_type, exp_width, frac_width);
+if floating_point
+  n_bits = exp_width + frac_width;
+  bin_pt = 0;
+else
+  n_bits = double(n_bits);
+end
+
 % Generate reorder maps.
-map_even = bit_reverse(0:2^(FFTSize-1)-1, FFTSize-1);
-map_odd = bit_reverse(2^(FFTSize-1)-1:-1:0, FFTSize-1);
-map_out = 2^(FFTSize-1)-1:-1:0;
+map_even = bit_reverse(0:frame_delay-1, FFTSize-1);
+map_odd = bit_reverse(frame_delay-1:-1:0, FFTSize-1);
+map_out = frame_delay-1:-1:0;
 
 ms_input_latency = 0;
 ms_negate_latency = 0;
@@ -110,22 +133,8 @@ ms_negate_latency = 0;
 %%%%%%%%%%%%%%%%%%
 
 % Delete all lines.
+munge_block(blk, varargin{:});
 delete_lines(blk);
-
-if floating_point == 1
-  float_en = 'on';
-  n_bits = exp_width + frac_width;
-  bin_pt = 0;
-else
-  float_en = 'off';  
-end
-
-if float_type == 2
-  float_type_sel = 'custom';
-else
-  float_type_sel = 'single';
-end
-
 
 %
 % Add inputs and outputs.
@@ -189,6 +198,11 @@ end
 if strcmp(bram_map, 'on'), map_latency = 3;
 else map_latency = 1;
 end
+% Single-buffer order two has one fewer input pipeline cycle.
+even_order_two = compute_order(map_even) == 2;
+odd_order_two = compute_order(map_odd) == 2;
+even_map_latency = map_latency + (even_order_two && ~odd_order_two);
+odd_map_latency = map_latency + (odd_order_two && ~even_order_two);
 
 % if we have a 'large' buffer, add appropriate input delay
 % based on a rough approximation of the number of BRAMs required from bit width and buffer depth
@@ -200,7 +214,7 @@ reuse_block(blk, 'reorder_even', 'casper_library_reorder/reorder', ...
     'n_bits', num2str(n_bits * n_inputs * 2), ...
     'n_inputs', '1', ...
     'bram_latency', num2str(bram_latency),...
-    'map_latency', num2str(map_latency), ...
+    'map_latency', num2str(even_map_latency), ...
     'fanout_latency', num2str(fanout_latency), ...
     'double_buffer', '0', ...
     'bram_map', bram_map);
@@ -213,7 +227,7 @@ reuse_block(blk, 'reorder_odd', 'casper_library_reorder/reorder', ...
     'n_bits', num2str(n_bits * n_inputs * 2), ...
     'n_inputs', '1', ...
     'bram_latency', num2str(bram_latency), ...
-    'map_latency', num2str(map_latency), ...
+    'map_latency', num2str(odd_map_latency), ...
     'fanout_latency', num2str(fanout_latency), ...
     'double_buffer', '0', ...
     'bram_map', bram_map);
@@ -259,7 +273,7 @@ reuse_block(blk, 'count', 'xbsIndex_r4/Counter', ...
     'start_count', '0', ...
     'cnt_by_val', '1', ...
     'arith_type', 'Unsigned', ...
-    'n_bits', 'FFTSize', ...
+    'n_bits', 'double(FFTSize)', ...
     'bin_pt', '0', ...
     'load_pin', 'off', ...
     'rst', 'on', ...
@@ -272,8 +286,8 @@ reuse_block(blk, 'count', 'xbsIndex_r4/Counter', ...
 reuse_block(blk, 'c0', 'xbsIndex_r4/Constant', ...
     'Position', [235 25 265 45], ...
     'arith_type', 'Unsigned', ...
-    'const', '2^(FFTSize-1)', ...
-    'n_bits', 'FFTSize', ...
+    'const', num2str(frame_delay), ...
+    'n_bits', 'double(FFTSize)', ...
     'bin_pt', '0', ...
     'explicit_period', 'on', ...
     'period', '1');
@@ -291,7 +305,7 @@ reuse_block(blk, 'c1', 'xbsIndex_r4/Constant', ...
     'Position', [235 110 265 130], ...
     'arith_type', 'Unsigned', ...
     'const', '0', ...
-    'n_bits', 'FFTSize', ...
+    'n_bits', 'double(FFTSize)', ...
     'bin_pt', '0', ...
     'explicit_period', 'on', ...
     'period', '1');
@@ -332,20 +346,17 @@ end
 % Add mux blocks.
 %
 
-if floating_point
-    if strcmp(async, 'on'), latency = 'add_latency + 1 + 1';
-    else, latency = 'add_latency + conv_latency + 1';
-    end
-else
-    if strcmp(async, 'on'), latency = 'add_latency + conv_latency + 1 + 1';
-    else, latency = 'add_latency + conv_latency + 1';
-    end    
+add_latency = double(add_latency);
+hilbert_latency = add_latency;
+if ~floating_point
+  conv_latency = double(conv_latency);
+  hilbert_latency = hilbert_latency + conv_latency;
 end
-
+latency = 1 + hilbert_latency + strcmp(async, 'on');
 
 reuse_block(blk, 'd2', 'xbsIndex_r4/Delay', ...
     'Position', [470 77 675 93], ...
-    'latency', latency, 'reg_retiming', 'on');
+    'latency', num2str(latency), 'reg_retiming', 'on');
 add_line(blk, 'reorder_even/1', 'd2/1');
 
 % Was no latem
@@ -392,14 +403,12 @@ add_line(blk, 'd0/1', 'mux3/2');
 % Add sync_delay block.
 %
 
-sync_delay = '2^(FFTSize-1)';
-
 % If the sync delay requires more than four slices,
 % then implement it as a counter.
 %
 % 1 FF + 3 * (SRL16 + FF) ---> 1 + 3 * (16 + 1) = 52
 
-if (eval(sync_delay) > 52),
+if (frame_delay > 52),
   if strcmp(async, 'on'), sync_delay_src = 'sync_delay_en';
   else, sync_delay_src = 'sync_delay';
   end
@@ -407,13 +416,13 @@ if (eval(sync_delay) > 52),
   reuse_block(blk, 'sync_delay', ['casper_library_delays/',sync_delay_src], ...
         'Position', [705 53 740 117], ...
         'LinkStatus', 'inactive', ...
-        'DelayLen', num2str(eval(sync_delay)));
+        'DelayLen', num2str(frame_delay));
 
 else %use register chain
   reuse_block(blk, 'sync_delay', 'casper_library_delays/delay_srl', ...
       'Position', [705 53 740 117], ...
       'async', async, ...
-      'DelayLen', num2str(eval(sync_delay)));
+      'DelayLen', num2str(frame_delay));
 end
 add_line(blk, 'd2/1', 'sync_delay/1');
 
@@ -435,7 +444,7 @@ for name = {'hilbert0', 'hilbert1'};
     'frac_width', num2str(frac_width), ...     
     'add_latency', num2str(add_latency), ...
     'misc', async, ...
-    'conv_latency', 'conv_latency');
+    'conv_latency', num2str(conv_latency));
 end
 
 add_line(blk, 'mux0/1', 'hilbert0/1');
@@ -507,22 +516,10 @@ end %if
 % Add delay blocks.
 %
 
-if strcmp(bram_delays, 'on') | eval(sync_delay) > 52 , delay_src = 'delay_bram';
-else delay_src = 'delay_srl';
-end
-
 reuse_block(blk, 'delay0', ['casper_library_delays/',delay_src], 'NamePlacement', 'alternate', ...
-  'Position', [705 171 740 229]);
-reuse_block(blk, 'delay1', ['casper_library_delays/',delay_src], 'Position', [705 232 740 288]);
-
-for index = 0:1,
-  params = {'DelayLen', num2str(2^(FFTSize-1)), 'async', async};
-  if strcmp(bram_delays, 'on'),
-      params = {params{:}, 'bram_latency', num2str(bram_latency)};
-  end
-
-  set_param([blk, '/delay', num2str(index)], params{:});
-end
+  'Position', [705 171 740 229], delay_params{:});
+reuse_block(blk, 'delay1', ['casper_library_delays/',delay_src], ...
+  'Position', [705 232 740 288], delay_params{:});
 
 if strcmp(async, 'on'),
   add_line(blk, 'dd0/1', 'delay0/1');
@@ -554,7 +551,6 @@ reuse_block(blk, 'mirror_spectrum', 'casper_library_ffts_internal/mirror_spectru
     'frac_width', num2str(frac_width), ...         
     'bram_latency', num2str(bram_latency + map_latency + 2 + fanout_latency), ... 
     'async', async, ...
-    'bin_pt_in', num2str('bin_pt'), ...
     'negate_mode', 'logic', ...
     'negate_latency', num2str(ms_negate_latency));
 
@@ -593,7 +589,7 @@ reuse_block(blk, 'reorder_out', 'casper_library_reorder/reorder', ...
     'map', mat2str(map_out), ...
     'n_bits', num2str(n_bits * n_inputs * 2), ...
     'n_inputs', '4', ...
-    'bram_latency', 'bram_latency', ...
+    'bram_latency', num2str(bram_latency), ...
     'map_latency', num2str(map_latency), ...
     'fanout_latency', num2str(fanout_latency), ...
     'double_buffer', '0', ...
@@ -660,5 +656,5 @@ clean_blocks(blk);
 %%%%%%%%%%%%%%%%%%%
 
 % Save block state to stop repeated init script runs.
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 

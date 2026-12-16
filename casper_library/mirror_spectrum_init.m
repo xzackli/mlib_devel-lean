@@ -43,15 +43,15 @@ function mirror_spectrum_init(blk, varargin)
     'async', 'off', ...
     'reg_retiming', 'on', ...
   };
+  state_args = {'defaults', defaults, 'draw_version', 2, 'vmc_parameter_version', 1, varargin{:}};
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  if same_state(blk, state_args{:}), return, end
   check_mask_type(blk, 'mirror_spectrum');
-  munge_block(blk, varargin{:});
 
   % Retrieve values from mask fields.
-  n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
-  FFTSize           = get_var('FFTSize', 'defaults', defaults, varargin{:});
-  input_bitwidth    = get_var('input_bitwidth', 'defaults', defaults, varargin{:});
+  n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+  FFTSize           = double(get_var('FFTSize', 'defaults', defaults, varargin{:}));
+  input_bitwidth    = double(get_var('input_bitwidth', 'defaults', defaults, varargin{:}));
   bin_pt_in         = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
   floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
@@ -62,33 +62,35 @@ function mirror_spectrum_init(blk, varargin)
   negate_mode       = get_var('negate_mode', 'defaults', defaults, varargin{:});
   async             = get_var('async', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
-
-  if floating_point == 1
-    float_en = 'on';
-    input_bitwidth = exp_width + frac_width;
-    bin_pt_in = 0;
-  else
-    float_en = 'off';  
-  end
-
-  if float_type == 2
-      float_type_sel = 'custom';
-  else
-      float_type_sel = 'single';
-      exp_width = 8;
-      frac_width = 24;
-  end
-  
-  
-  
   %default setup for library
-  if n_inputs == 0 | FFTSize == 0,
+  if n_inputs == 0 || FFTSize == 0,
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting mirror_spectrum_init',{'trace','mirror_spectrum_init_debug'});
     return;
   end
+
+  [floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
+      fft_float_format(floating_point, float_type, exp_width, frac_width);
+  if floating_point
+    input_bitwidth = exp_width + frac_width;
+    bin_pt_in = 0;
+  elseif isnumeric(bin_pt_in) || islogical(bin_pt_in)
+    bin_pt_in = double(bin_pt_in);
+  end
+
+  if strcmpi(negate_mode, 'dsp48e')
+    negate_latency = 3;
+  else
+    negate_latency = double(negate_latency);
+  end
+  data_latency = 1 + double(bram_latency) + negate_latency;
+  rep_latency = min(ceil(log2(n_inputs)), data_latency);
+
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   %
   % sync and counter
@@ -97,13 +99,13 @@ function mirror_spectrum_init(blk, varargin)
   reuse_block(blk, 'sync', 'built-in/Inport', 'Port', '1', 'Position', [10 42 40 58]);
 
   reuse_block(blk, 'sync_delay0', 'xbsIndex_r4/Delay', ...
-    'latency', '1 + bram_latency + negate_latency - ceil(log2(n_inputs))', 'reg_retiming', 'on', ...
+    'latency', num2str(data_latency - rep_latency), 'reg_retiming', 'on', ...
     'Position', [105 39 140 61]);
   add_line(blk, 'sync/1', 'sync_delay0/1');
 
   reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
           'cnt_type', 'Free Running', 'operation', 'Up', 'start_count', '0', 'cnt_by_val', '1', ...
-          'arith_type', 'Unsigned', 'n_bits', 'FFTSize', 'bin_pt', '0', ...
+          'arith_type', 'Unsigned', 'n_bits', num2str(FFTSize), 'bin_pt', '0', ...
           'rst', 'on', 'en', async, ...
           'use_behavioral_HDL', 'on', 'implementation', 'Fabric', ...
           'Position', [185 156 245 189]);
@@ -120,7 +122,7 @@ function mirror_spectrum_init(blk, varargin)
   add_line(blk, 'constant/1', 'relational/2');
 
   reuse_block(blk, 'sync_delay1', 'xbsIndex_r4/Delay', ...
-    'reg_retiming', 'on', 'latency', '1 + ceil(log2(n_inputs))', ...
+    'reg_retiming', 'on', 'latency', num2str(1 + rep_latency), ...
     'Position', [375 39 495 61]);
   add_line(blk, 'sync_delay0/1', 'sync_delay1/1');
 
@@ -136,17 +138,12 @@ function mirror_spectrum_init(blk, varargin)
       'Port', num2str((index+1)*2), 'Position', [10 310+(125*index) 40 325+(125*index)]);
 
     reuse_block(blk, ['delay',num2str(index)], 'xbsIndex_r4/Delay', ...
-      'latency', '1 + bram_latency + negate_latency', 'reg_retiming', 'on', ...
+      'latency', num2str(data_latency), 'reg_retiming', 'on', ...
       'Position', [105 307+(125*index) 140 329+(125*index)]);
     add_line(blk, ['din',num2str(index),'/1'], ['delay',num2str(index),'/1']);
     
     reuse_block(blk, ['reo_in',num2str(index)], 'built-in/Inport', ...
       'Port', num2str((index+1)*2+1), 'Position', [10 345+(125*index) 40 361+(125*index)]);
-    
-    %from original script (commit 8ea553 and earlier)
-    if strcmp(negate_mode, 'dsp48e'), cc_latency = 3;
-    else, cc_latency = negate_latency;
-    end
     
     try
         get_param([blk,'/','complex_conj',num2str(index)],'csp_latency');
@@ -160,7 +157,7 @@ function mirror_spectrum_init(blk, varargin)
 
     reuse_block(blk, ['complex_conj',num2str(index)], 'casper_library_misc/complex_conj', ...
       'n_inputs', num2str(n_inputs), 'n_bits', num2str(input_bitwidth), ...
-      'bin_pt', num2str(bin_pt_in), 'csp_latency', num2str(cc_latency), 'overflow', 'Wrap', ... %TODO Wrap really?
+      'bin_pt', num2str(bin_pt_in), 'csp_latency', num2str(negate_latency), 'overflow', 'Wrap', ... %TODO Wrap really?
       'floating_point', float_en, ...
       'float_type', float_type_sel, ...
       'exp_width', num2str(exp_width), ...
@@ -168,26 +165,24 @@ function mirror_spectrum_init(blk, varargin)
       'Position', [105 343+(125*index) 140 363+(125*index)]);
     add_line(blk, ['reo_in',num2str(index),'/1'], ['complex_conj',num2str(index),'/1']);
 
-    try
-        get_param([blk,'/','sel_replicate',num2str(index)],'csp_latency');
-    catch ME
-        try
-            update_casper_block([blk,'/','complex_conj',num2str(index)])
-            disp([ME.identifier,' ','Old 2016b complex_conj block, upgrading to new toolflow'])
-        catch ME
-        end
+    selector = ['sel_replicate', num2str(index)];
+    selector_path = [blk, '/', selector];
+    if getSimulinkBlockHandle(selector_path) ~= -1 && ...
+        ~isfield(get_param(selector_path, 'DialogParameters'), 'csp_latency')
+      update_casper_block(selector_path);
+      clog(['Upgraded legacy selector replica ', selector_path], 'mirror_spectrum_init_debug');
     end
-    
-    reuse_block(blk, ['sel_replicate',num2str(index)], 'casper_library_bus/bus_replicate', ...
-      'replication', 'n_inputs', 'csp_latency', 'ceil(log2(n_inputs))', 'misc', 'off', 'implementation', 'core', ...
+
+    reuse_block(blk, selector, 'casper_library_bus/bus_replicate', ...
+      'replication', num2str(n_inputs), 'csp_latency', num2str(rep_latency), 'misc', 'off', 'implementation', 'core', ...
       'Position', [375 274+(125*index) 415 296+(125*index)]);
-    add_line(blk, 'relational/1', ['sel_replicate',num2str(index),'/1']);
+    add_line(blk, 'relational/1', [selector,'/1']);
 
     reuse_block(blk, ['dmux',num2str(index)], 'casper_library_bus/bus_mux', ...
       'n_inputs', '2', 'n_bits', mat2str(repmat(input_bitwidth, 1, n_inputs)), 'mux_latency', '1', ...
       'cmplx', 'on', 'misc', 'off', ...
       'Position', [460 268+(125*index) 495 372+(125*index)]);
-    add_line(blk, ['sel_replicate',num2str(index),'/1'], ['dmux',num2str(index),'/1']);
+    add_line(blk, [selector,'/1'], ['dmux',num2str(index),'/1']);
     add_line(blk, ['delay',num2str(index),'/1'], ['dmux',num2str(index),'/2']);
     add_line(blk, ['complex_conj',num2str(index),'/1'], ['dmux',num2str(index),'/3']);
 
@@ -200,13 +195,13 @@ function mirror_spectrum_init(blk, varargin)
     reuse_block(blk, 'en', 'built-in/Inport', 'Port', '10', 'Position', [10 87 40 103]);
 
     reuse_block(blk, 'en_delay0', 'xbsIndex_r4/Delay', ...
-      'latency', '1 + bram_latency + negate_latency - ceil(log2(n_inputs))', 'reg_retiming', 'on', ...
+      'latency', num2str(data_latency - rep_latency), 'reg_retiming', 'on', ...
       'Position', [105 84 140 106]);
     add_line(blk, 'en/1', 'en_delay0/1');
     add_line(blk, 'en_delay0/1', 'counter/2');
 
     reuse_block(blk, 'en_delay1', 'xbsIndex_r4/Delay', ...
-      'latency', '1 + ceil(log2(n_inputs))', 'reg_retiming', 'on', ...
+      'latency', num2str(1 + rep_latency), 'reg_retiming', 'on', ...
       'Position', [375 84 495 106]);
     add_line(blk, 'en_delay0/1', 'en_delay1/1');
    
@@ -218,5 +213,5 @@ function mirror_spectrum_init(blk, varargin)
   clean_blocks(blk);
 
   % Save block state to stop repeated init script runs.
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
 end % mirror_spectrum_init

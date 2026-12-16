@@ -59,10 +59,9 @@ defaults = { ...
   'double_buffer', 0, ...
   'software_controlled', 'off', ...
   'bram_map', 'on'};
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+state_args = {'defaults', defaults, 'draw_version', 4, varargin{:}};
 
 check_mask_type(blk, 'reorder');
-munge_block(blk, varargin{:});
 
 map             = get_var('map', 'defaults', defaults, varargin{:});
 n_bits          = get_var('n_bits', 'defaults', defaults, varargin{:});
@@ -77,78 +76,91 @@ mux_latency     = 1;
 
 yinc = 20;
 
-delete_lines(blk);
-
 if isempty(map),
+  if same_state(blk, state_args{:}), return, end
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
   clean_blocks(blk);
   set_param(blk, 'AttributesFormatString', '');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting reorder_init', {log_group, 'trace'});
   return;
 end %if
 
-map_length = length(map);
+max_delay = double(intmax('int32'));
+if islogical(map_latency), map_latency = double(map_latency); end
+if islogical(bram_latency), bram_latency = double(bram_latency); end
+if islogical(fanout_latency), fanout_latency = double(fanout_latency); end
+latency_attributes = {'scalar', 'real', 'finite', 'integer', 'nonnegative', '<=', max_delay};
+validateattributes(map_latency, {'numeric'}, latency_attributes, mfilename, 'map_latency');
+validateattributes(bram_latency, {'numeric'}, latency_attributes, mfilename, 'bram_latency');
+validateattributes(fanout_latency, {'numeric'}, latency_attributes, mfilename, 'fanout_latency');
+n_inputs = positive_dimension(n_inputs, mfilename, 'n_inputs');
+n_bits = double(n_bits);
+map_latency = double(map_latency);
+bram_latency = double(bram_latency);
+fanout_latency = double(fanout_latency);
+
+map_length = numel(map);
 map_bits = ceil(log2(map_length));
-if strcmp('on', software_controlled),
-    double_buffer = 1;
-    if map_latency < 1,
-        error('map_latency must be >=1');
-    end
-    if map_latency == 1
-        reg_prim_output = 'off';
-        reg_core_output = 'off';
-    end
-    if map_latency == 2
-        reg_prim_output = 'on';
-        reg_core_output = 'off';
-    end
-    if map_latency == 3
-        reg_prim_output = 'on';
-        reg_core_output = 'on';
-    end
-    if map_latency > 3,
-        error('map_latency must be <=3 when using a software-defined memory map');
-    end
+if 2^map_bits ~= map_length
+  error('Reorder currently only supports maps which are 2^? long.');
 end
+if strcmp(software_controlled, 'on')
+  double_buffer = 1;
+  if map_latency < 1 || map_latency > 3
+    error('map_latency must be 1, 2 or 3 when using a software-defined memory map');
+  end
+  reg_prim_output = 'off';
+  reg_core_output = 'off';
+  if map_latency >= 2, reg_prim_output = 'on'; end
+  if map_latency == 3, reg_core_output = 'on'; end
+end
+
+if ~(isnumeric(double_buffer) || islogical(double_buffer)) || ...
+    ~isreal(double_buffer) || ~isscalar(double_buffer) || ~ismember(double_buffer, [0 1])
+  error('Double Buffer must be 0 or 1');
+end
+double_buffer = double(double_buffer);
 if double_buffer == 1, order = 2;
 else, order = compute_order(map);
 end
 order_bits = ceil(log2(order));
+rep_latency = ceil(log2(n_inputs));
 
-if (strcmp('on',bram_map)), map_memory_type = 'Block RAM';
+% Compute and validate the hardware delay lengths before changing the drawing.
+if double_buffer == 1
+  pre_delay = map_latency;
+else
+  pre_delay = map_latency + mux_latency + (order ~= 2);
+end
+buffer_delay = bram_latency + fanout_latency;
+post_delay = buffer_delay + 2*double_buffer;
+if post_delay > max_delay || pre_delay + rep_latency > max_delay
+  error('reorder: pipeline delay exceeds the supported Delay latency.');
+end
+buffer_delay_text = sprintf('%d', buffer_delay);
+post_delay_text = sprintf('%d', post_delay);
+
+if same_state(blk, state_args{:}), return, end
+munge_block(blk, varargin{:});
+delete_lines(blk);
+
+% A block RAM read is registered. Use distributed memory when no read
+% clock is requested so data, sync and valid still share the same pipeline.
+if strcmp('on', bram_map) && map_latency > 0
+  map_memory_type = 'Block RAM';
 else, map_memory_type = 'Distributed memory';
 end
 
 % if we are using BRAM for mapping then we need to optimise for Speed, otherwise want to optimise Space as
 % distributed RAM inherently fast
-if strcmp(bram_map, 'on'), optimize = 'Speed';
+if strcmp(map_memory_type, 'Block RAM'), optimize = 'Speed';
 else, optimize = 'Area';
 end
 
-if (double_buffer < 0 || double_buffer > 1) ,
-  clog('Double Buffer must be 0 or 1', {log_group, 'error'});
-  error('Double Buffer must be 0 or 1');
-end
-
-% Non-power-of-two maps could be supported by adding a counter an a
-% comparitor, rather than grouping the map and address count into one
-% counter.
-if 2^map_bits ~= map_length,
-    clog('Reorder currently only supports maps which are 2^? long.', {log_group, 'error'})
-    error('Reorder currently only supports maps which are 2^? long.')
-end
-
-% make fanout as low as possible (2)
-rep_latency = log2(n_inputs);
-
-% en stuff
-% delays on way into buffer depend on double buffering 
-if double_buffer == 0, 
-  if order == 2, pre_delay = map_latency + mux_latency; 
-  else, pre_delay = 1 + mux_latency + map_latency;
-  end
-else, pre_delay = map_latency;
-end
+buffer_memory_type = reorder_buffer_memory(bram_latency);
+combined_memory_type = reorder_buffer_memory(buffer_delay);
 
 reuse_block(blk, 'en', 'built-in/inport', 'Position', [25   43    55   57], 'Port', '2');
 reuse_block(blk, 'delay_we0', 'xbsIndex_r4/Delay', ...
@@ -161,7 +173,7 @@ reuse_block(blk, 'delay_we2', 'xbsIndex_r4/Delay', ...
   'reg_retiming', 'on', 'latency', num2str(pre_delay), 'Position', [305 120 345 140]);
 add_line(blk, 'en/1', 'delay_we2/1');
 reuse_block(blk, 'delay_valid', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-    'Position', [860  80  900  100], 'latency', num2str(bram_latency+(double_buffer*2)+fanout_latency));
+    'Position', [860  80  900  100], 'latency', post_delay_text);
 add_line(blk, 'delay_we1/1', 'delay_valid/1');
 reuse_block(blk, 'valid', 'built-in/outport', 'Position', [965   82   995   98], 'Port', '2');
 add_line(blk, 'delay_valid/1', 'valid/1');
@@ -192,7 +204,7 @@ reuse_block(blk, 'sync_delay_en', 'casper_library_delays/sync_delay_en', ...
 add_line(blk, 'or/1', 'sync_delay_en/2');
 add_line(blk, 'pre_sync_delay/1', 'sync_delay_en/1');
 reuse_block(blk, 'post_sync_delay', 'xbsIndex_r4/Delay', ...
-    'reg_retiming', 'on', 'Position', [860  5  900  25], 'latency', num2str(bram_latency+(double_buffer*2)+fanout_latency));
+    'reg_retiming', 'on', 'Position', [860  5  900  25], 'latency', post_delay_text);
 add_line(blk, 'sync_delay_en/1', 'post_sync_delay/1');
 reuse_block(blk, 'sync_out', 'built-in/outport', 'Position', [965   7   995   23], 'Port', '1');
 add_line(blk, 'post_sync_delay/1', 'sync_out/1');
@@ -251,9 +263,12 @@ end %if order
 if order == 1,
     for cnt=1:n_inputs,
         % Delays
-        reuse_block(blk, ['delay_din_bram', num2str(cnt-1)], 'casper_library_delays/delay_bram_en_plus', ...
-            'DelayLen', 'length(map)', 'bram_latency', 'bram_latency+fanout_latency', ...
+        delay_name = ['delay_din_bram', num2str(cnt-1)];
+        reuse_block(blk, delay_name, 'casper_library_delays/delay_bram_en_plus', ...
+            'DelayLen', num2str(map_length), ...
             'Position', [850    base+80*(cnt-1)+40    915    base+80*(cnt-1)+60]);
+        configure_buffer_latency([blk,'/',delay_name], 'bram_latency', ...
+            buffer_delay_text, {'Single Port RAM'});
 
         % Wires
         add_line(blk, ['delay_din', num2str(cnt-1),'/1'], ['delay_din_bram', num2str(cnt-1),'/1']);
@@ -273,7 +288,8 @@ elseif double_buffer == 0,
           if n_bits == 0,
             reuse_block(blk, bram_name, 'xbsIndex_r4/Single Port RAM', ...
                 'depth', num2str(2^map_bits), 'optimize', 'Speed', ...
-                'write_mode', 'Read Before Write', 'latency', num2str(bram_latency+fanout_latency), ...
+                'distributed_mem', combined_memory_type, ...
+                'write_mode', 'Read Before Write', 'latency', buffer_delay_text, ...
                 'Position', [845    base+80*(cnt-1)-17+40   910   base+80*(cnt-1)+77]);
           else, %otherwise use brams that help reduce fanout
             m = floor(n_bits/64);
@@ -290,7 +306,7 @@ elseif double_buffer == 0,
 
             reuse_block(blk, bram_name, 'casper_library_bus/bus_single_port_ram', ...
               'n_bits', n_bits_in, 'bin_pts', bin_pts, 'init_vector', init_vector, ...
-              'max_fanout', '1', 'mem_type', 'Block RAM', 'bram_optimization', 'Speed', ...
+              'max_fanout', '1', 'mem_type', buffer_memory_type, 'bram_optimization', 'Speed', ...
               'async', 'off', 'misc', 'off', ...
               'bram_latency', num2str(bram_latency), 'fan_latency', num2str(fanout_latency), ...
               'addr_register', 'on', 'addr_implementation', 'core', ...
@@ -323,7 +339,7 @@ elseif double_buffer == 0,
     for cnt=1:order-1,
         mapname = ['map', num2str(cnt)];
         reuse_block(blk, mapname, 'xbsIndex_r4/ROM', ...
-            'depth', num2str(map_length), 'initVector', 'map', 'latency', num2str(map_latency), ...
+            'depth', num2str(map_length), 'initVector', 'double(map)', 'latency', num2str(map_latency), ...
             'arith_type', 'Unsigned', 'n_bits', num2str(map_bits), 'bin_pt', '0', 'optimize', optimize, ...
             'distributed_mem', map_memory_type, 'Position', [230  base+50*cnt+35   270    base+50*cnt+55]);
         reuse_block(blk, ['delay_',mapname], 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
@@ -382,31 +398,40 @@ elseif double_buffer == 0,
     reuse_block(blk, 'daddr0', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', 'latency', '1', 'Position', [265 base+310 300 base+330]);
     add_line(blk, 'Counter/1', 'daddr0/1');
    
-    % memory holding current map 
+    % A new transaction can revisit a slot after map_length accepted words.
+    % Bound the update ROM pipeline so its previous write can be forwarded
+    % by the time this read returns, even for short maps.
+    update_latency = min(map_latency, map_length - mux_latency - 1);
+    write_pipeline = mux_latency + update_latency + 1;
+    half_map = map_length/2;
+    % The RAM initializer packs signed fields. Encode the unsigned identity
+    % addresses with their signed two's-complement representatives.
+    initial_map = sprintf('[0:%d,%d:-1]''', half_map-1, -half_map);
+
+    % memory holding current map
     reuse_block(blk, 'current_map', 'casper_library_bus/bus_dual_port_ram', ...
       'n_bits', num2str(map_bits), ...
       'bin_pts', '0', ...
-      'init_vector', ['[0:',num2str((2^map_bits)-1),']'''], ...
+      'init_vector', initial_map, ...
       'max_fanout', '1', ...
       'mem_type', map_memory_type, 'bram_optimization', 'Speed', ...
       'async_a', 'off', 'async_b', 'off', 'misc', 'off', ...
       'bram_latency', num2str(map_latency), ...
-      'fan_latency', num2str(1 + map_latency + 1), ...
+      'fan_latency', num2str(write_pipeline), ...
       'addra_register', 'on', 'addra_implementation', 'core', ...
       'dina_register', 'off', 'dina_implementation', 'behavioral', ...
       'wea_register', 'on', 'wea_implementation', 'core', ...
-      'addrb_register', 'off', 'addra_implementation', 'behavioral', ...
+      'addrb_register', 'off', 'addrb_implementation', 'behavioral', ...
       'dinb_register', 'off', 'dinb_implementation', 'behavioral', ...
       'web_register', 'off', 'web_implementation', 'behavioral', ...
       'Position', [320 base+150 380 base+280]);
   
     add_line(blk, 'daddr0/1', 'current_map/4');
-    add_line(blk, 'current_map/2', 'map_mux/3');
    
     reuse_block(blk, 'term', 'built-in/Terminator', 'Position', [395 base+175 415 base+195]);
     add_line(blk, 'current_map/1', 'term/1');
 
-    if strcmp(bram_map, 'on'),
+    if strcmp(map_memory_type, 'Block RAM'),
       reuse_block(blk, 'blank', 'xbsIndex_r4/Constant', ...
         'const', '0', 'arith_type', 'Unsigned', 'n_bits', num2str(map_bits), 'bin_pt', '0', ...
         'explicit_period', 'on', 'period', '1', 'Position', [240 base+237 255 base+253]);
@@ -434,7 +459,7 @@ elseif double_buffer == 0,
 
     % memory holding change to current map
     reuse_block(blk, 'map_mod', 'xbsIndex_r4/ROM', ...
-      'depth', num2str(map_length), 'initVector', 'map', 'latency', num2str(map_latency), ...
+      'depth', num2str(map_length), 'initVector', 'double(map)', 'latency', num2str(update_latency), ...
       'arith_type', 'Unsigned', 'n_bits', num2str(map_bits), 'bin_pt', '0', 'optimize', optimize, ...
       'distributed_mem', map_memory_type, 'Position', [520  base+194   570    base+246]);
     add_line(blk, 'map_mux/1', 'map_mod/1');
@@ -443,6 +468,17 @@ elseif double_buffer == 0,
       'latency', '1', 'Position', [620 base+210 645 base+230]);
     add_line(blk, 'map_mod/1', 'dnew_map/1');
     add_line(blk, 'dnew_map/1', 'current_map/2', 'autorouting', 'on');
+
+    % Observe writes at the physical RAM input, after the address/enable
+    % fanout registers. The RAM's mixed-port collision value is unspecified.
+    reuse_block(blk, 'map_write_addr', 'xbsIndex_r4/Delay', ...
+        'latency', num2str(write_pipeline), 'reg_retiming', 'on', 'Position', [430 base+320 470 base+340]);
+    reuse_block(blk, 'map_write_en', 'xbsIndex_r4/Delay', ...
+        'latency', num2str(write_pipeline), 'reg_retiming', 'on', 'Position', [430 base+400 470 base+420]);
+    add_line(blk, 'daddr1/1', 'map_write_addr/1');
+    add_line(blk, 'den/1', 'map_write_en/1');
+    mapped_addr = forward_map_writes(blk, base, map_latency);
+    add_line(blk, mapped_addr, 'map_mux/3', 'autorouting', 'on');
 
   end %if order == 2
 
@@ -457,21 +493,21 @@ else, %TODO fanout for signals into wr_addr and rw_mode for many inputs not hand
     % Add Dynamic Blocks
     for cnt=1:n_inputs,
         % BRAMS
-        reuse_block(blk, ['dbl_buffer',num2str(cnt-1)], 'casper_library_reorder/dbl_buffer', ...
-            'Position', [845    base+80*(cnt-1)-17+40   910   base+80*(cnt-1)+77], 'depth', num2str(2^map_bits), ...
-            'csp_latency', num2str(bram_latency+fanout_latency));
+        buffer_name = ['dbl_buffer',num2str(cnt-1)];
+        reuse_block(blk, buffer_name, 'casper_library_reorder/dbl_buffer', ...
+            'Position', [845    base+80*(cnt-1)-17+40   910   base+80*(cnt-1)+77], ...
+            'depth', num2str(2^map_bits));
+        configure_buffer_latency([blk,'/',buffer_name], 'csp_latency', ...
+            buffer_delay_text, {'bram0', 'bram1'});
     end
 
     % Add Maps
     mapname = 'map1';
     if strcmp('on', software_controlled),
         reuse_block(blk, mapname, 'xps_library/Memory/shared_bram', ...
-            'addr_width', num2str(ceil(log2(map_length))), 'init_vals', 'map', 'reg_prim_output', reg_prim_output, ...
+            'init_vals', 'map', 'reg_prim_output', reg_prim_output, ...
             'reg_core_output', reg_core_output, 'addr_width', num2str(map_bits), 'data_width', '32', ...
-            'arith_type', 'Unsigned', 'data_bin_pt', '0', 'Position', [230  base+15+70   300    base+70+70], ...
-            'desc_str', ['Determines the remapping of input samples to output samples. I.e., if ' ...
-            ' the first entry is ``5``, then the first sample into the reorder will come out 5th'], ...
-            'type_desc', 'uint32');
+            'arith_type', 'Unsigned', 'data_bin_pt', '0', 'Position', [230  base+15+70   300    base+70+70]);
         reuse_block(blk, 'never', 'xbsIndex_r4/Constant', ...
             'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
              'const', '0', 'explicit_period', 'on', 'period', '1', ...
@@ -490,7 +526,7 @@ else, %TODO fanout for signals into wr_addr and rw_mode for many inputs not hand
         add_line(blk, 'sw_bram_slice/1', 'addr_replicate/1');
     else,
         reuse_block(blk, mapname, 'xbsIndex_r4/ROM', ...
-            'depth', num2str(map_length), 'initVector', 'map', 'latency', num2str(map_latency), ...
+            'depth', num2str(map_length), 'initVector', 'double(map)', 'latency', num2str(map_latency), ...
             'arith_type', 'Unsigned', 'n_bits', num2str(map_bits), 'bin_pt', '0', ...
             'distributed_mem', map_memory_type, 'Position', [230  base+15+70   270    base+35+70]);
         add_line(blk, 'map1/1', 'addr_replicate/1');
@@ -513,6 +549,86 @@ clean_blocks(blk);
 
 fmtstr = sprintf('order=%d', order);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 
 clog('exiting reorder_init', {log_group, 'trace'});
+end
+
+function memory = reorder_buffer_memory(latency)
+memory = 'Block RAM';
+if latency == 0
+  memory = 'Distributed memory';
+end
+end
+
+function configure_buffer_latency(buffer, parameter, latency, rams)
+% The legacy buffer masks only expose latency. Track each local RAM override
+% in its tag so a later redraw can restore it without replacing the buffer.
+override_prefix = 'casper:reorder:zero_latency:';
+if strcmp(latency, '0')
+  for name = rams
+    ram = [buffer, '/', name{1}];
+    if strcmp(get_param(ram, 'distributed_mem'), 'Block RAM')
+      if strcmp(get_param(buffer, 'StaticLinkStatus'), 'resolved')
+        set_param(buffer, 'LinkStatus', 'inactive');
+      end
+      tag = get_param(ram, 'Tag');
+      if ~startsWith(tag, override_prefix)
+        tag = [override_prefix, tag];
+      end
+      set_param(ram, 'distributed_mem', 'Distributed memory', 'Tag', tag);
+    end
+  end
+  set_param(buffer, parameter, latency);
+else
+  set_param(buffer, parameter, latency);
+  if strcmp(get_param(buffer, 'StaticLinkStatus'), 'inactive')
+    for name = rams
+      ram = [buffer, '/', name{1}];
+      tag = get_param(ram, 'Tag');
+      if startsWith(tag, override_prefix)
+        set_param(ram, 'distributed_mem', 'Block RAM', ...
+          'Tag', tag(numel(override_prefix)+1:end));
+      end
+    end
+  end
+end
+end
+
+function mapped_addr = forward_map_writes(blk, base, read_latency)
+% Cover writes from the read request through the result, newest match wins.
+taps = {'map_write_addr/1', 'map_write_en/1', 'dnew_map/1'};
+for age = 1:read_latency
+  x = 660 + 60*age;
+  for field = 1:3
+    name = sprintf('map_history_%d_%d', age, field);
+    y = base+320+25*field;
+    reuse_block(blk, name, 'xbsIndex_r4/Delay', 'latency', '1', 'reg_retiming', 'on', ...
+        'Position', [x y x+35 y+20]);
+    add_line(blk, taps{age,field}, [name, '/1']);
+    taps{age+1,field} = [name, '/1'];
+  end
+end
+
+mapped_addr = 'current_map/2';
+for age = read_latency:-1:0
+  x = 660 + 120*(read_latency-age);
+  equal = ['map_same_addr_', num2str(age)];
+  enable = ['map_write_match_', num2str(age)];
+  select = ['map_forward_', num2str(age)];
+  reuse_block(blk, equal, 'xbsIndex_r4/Relational', 'mode', 'a=b', 'latency', '0', ...
+      'Position', [x base+470 x+35 base+495]);
+  reuse_block(blk, enable, 'xbsIndex_r4/Logical', 'logical_function', 'AND', 'inputs', '2', 'latency', '0', ...
+      'Position', [x+40 base+470 x+75 base+495]);
+  reuse_block(blk, select, 'xbsIndex_r4/Mux', 'inputs', '2', 'latency', '0', ...
+      'Position', [x+80 base+470 x+115 base+515]);
+  add_line(blk, 'daddr1/1', [equal, '/1'], 'autorouting', 'on');
+  add_line(blk, taps{age+1,1}, [equal, '/2']);
+  add_line(blk, [equal, '/1'], [enable, '/1']);
+  add_line(blk, taps{age+1,2}, [enable, '/2']);
+  add_line(blk, [enable, '/1'], [select, '/1']);
+  add_line(blk, mapped_addr, [select, '/2']);
+  add_line(blk, taps{age+1,3}, [select, '/3']);
+  mapped_addr = [select, '/1'];
+end
+end
