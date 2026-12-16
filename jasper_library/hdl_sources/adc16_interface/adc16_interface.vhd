@@ -510,8 +510,9 @@ architecture adc16_interface_arc of adc16_interface is
         -- guaranty that it is high when frame clock is high).
         delay_rst_edge <= (not delay_rst2) and (delay_rst1 or delay_rst0);
 
-        -- '0' to '1' transition on snap_req
-        if s_snap_req = "10" then
+        -- Consume the sampled rising edge once. Use the second clock of
+        -- the history value to keep the capture window on the same frame phase.
+        if s_snap_req = "01" and frame_clk = '1' then
           -- Reset snap counter
           s_snap_counter <= (others => '0');
         elsif s_snap_counter(10) = '0'  then

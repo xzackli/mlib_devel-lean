@@ -78,39 +78,67 @@ function [] = rfdc_mask(gcb,force)
     return
   end
 
-  % check which slices in a tile are enabeld: 1 is 'enabled', 0 is disabled `slices`
-  % also take note of their data mode for drawing updates (state comparison below)
-  adc_data_mode = cell(adc_num_tile,num_adc_slices);
-  dac_data_mode = cell(dac_num_tile,num_dac_slices);
+  % Collect the slice settings used to draw the interfaces and compare state.
+  adc_data_mode = cell(size(adc_slices));
+  adc_mixer_type = cell(size(adc_slices));
+  adc_mixer_mode = cell(size(adc_slices));
+  adc_widths = zeros(size(adc_slices));
+  dac_data_mode = cell(size(dac_slices));
+  dac_mixer_type = cell(size(dac_slices));
+  dac_mixer_mode = cell(size(dac_slices));
+  dac_widths = zeros(size(dac_slices));
   for t = 224:lastTile
-    % check adc slices
     if t < 228
+      row = t-223;
       for a = 0:(num_adc_slices-1)
-        if chk_mask_param(msk, ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_enable'], 'on')
-          adc_slices(t-223, a+1) = 1;
+        slice = sprintf('t%d_%s_adc%d_', t, adc_prefix, a);
+        adc_slices(row, a+1) = chk_mask_param(msk, [slice, 'enable'], 'on');
+        if tiles(row)
+          dec_interp_opts(gcb, t, a, gen, adc_prefix);
         end
-        adc_data_mode{t-223, a+1} = get_param(gcb, ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_digital_output']);
+        adc_data_mode{row, a+1} = get_param(gcb, [slice, 'digital_output']);
+        adc_mixer_type{row, a+1} = get_param(gcb, [slice, 'mixer_type']);
+        if tiles(row) && adc_slices(row, a+1) && strcmp(adc_mixer_type{row, a+1}, 'Fine')
+          validate_nco_phase(gcb, msk, slice);
+        end
+        adc_mixer_mode{row, a+1} = get_param(gcb, [slice, 'mixer_mode']);
+        adc_widths(row, a+1) = str2double(get_param(gcb, [slice, 'sample_per_cycle']));
       end
-      % enforce that a slice is enabled if the tile is
-      if (tiles(t-223) == 1) && (max(adc_slices(t-223,:)) == 0)
+      if tiles(row) && ~any(adc_slices(row,:))
         error('At least one ADC slice must be enabled on each enabled ADC tile');
-        return
       end
 
-    else % check dac slices
-      for d = 0:(num_dac_slices-1)
-        if chk_mask_param(msk, ['t', num2str(t), '_', dac_prefix, '_dac', num2str(d), '_enable'], 'on')
-          dac_slices(t-227, d+1) = 1;
+    else
+      row = t-227;
+      if tiles(t-223)
+        for d = 0:(num_dac_slices-1)
+          dec_interp_opts(gcb, t, d, gen, dac_prefix);
         end
-        dac_data_mode{t-227, d+1} = get_param(gcb, ['t', num2str(t), '_', dac_prefix,'_dac', num2str(a), '_analog_output']);
+        update_axis_clk_label(gcb, t);
       end
-      % enforce that a slice is enabled if the tile is
-      if (tiles(t-223) == 1) && (max(dac_slices(t-227,:)) == 0)
+      for d = 0:(num_dac_slices-1)
+        slice = sprintf('t%d_%s_dac%d_', t, dac_prefix, d);
+        dac_slices(row, d+1) = chk_mask_param(msk, [slice, 'enable'], 'on');
+        dac_data_mode{row, d+1} = get_param(gcb, [slice, 'analog_output']);
+        dac_mixer_type{row, d+1} = get_param(gcb, [slice, 'mixer_type']);
+        dac_mixer_mode{row, d+1} = get_param(gcb, [slice, 'mixer_mode']);
+        dac_widths(row, d+1) = str2double(get_param(gcb, [slice, 'sample_per_cycle']));
+        if tiles(t-223) && dac_slices(row, d+1)
+          if ~isfinite(dac_widths(row, d+1))
+            error('casper:RFDCInvalidDACWidth', ...
+              '%s: tile %d DAC slice %d has no legal AXIS width. Check the sample rate and interpolation.', ...
+              gcb, t, d);
+          end
+          if strcmp(dac_mixer_type{row, d+1}, 'Fine')
+            validate_nco_phase(gcb, msk, slice);
+          end
+        end
+      end
+      if tiles(t-223) && ~any(dac_slices(row,:))
         error('At least one DAC slice must be enabled on each enabled DAC tile');
-        return
       end
-    end % t < 228
-  end % t = 224:lastTile
+    end
+  end
 
   % get ADC and DAC MTS selection
   mts_adc = zeros(adc_num_tile,1);
@@ -123,7 +151,6 @@ function [] = rfdc_mask(gcb,force)
   for t = 228:lastTile
     mts_dac(t-227) = chk_mask_param(msk, ['t',num2str(t),'_enable_mts'], 'on');
   end
-  mts_dac_enabled = mts_dac(1);
 
   % get Real-time status port selection
   if chk_param(gcb, 'ADCRTS', 'on')
@@ -132,68 +159,82 @@ function [] = rfdc_mask(gcb,force)
     rts_ports = 0;
   end
 
-  % check if the mask state has changed
-  if ~same_state(gcb, 'DACEnableMTS', mts_dac_enabled, 'ADCEnableMTS', mts_adc_enabled, 'RTSPorts', rts_ports, ...
-                      'Tiles',tiles,'ADCSlices',adc_slices,'DACSlices',dac_slices,'ADCTileArch',adc_tile_arch, ...
-                      'DACTileArch',dac_tile_arch,'ADCDigitalData',adc_data_mode,'DACAnalogData', dac_data_mode, ...
-                      'ModelName',base_gw_name) || force
-    for tile = 224:231
-      QTConf = msk.getDialogControl(sprintf('t%d_QuadTileConfig', tile));
-      DTConf = msk.getDialogControl(sprintf('t%d_DualTileConfig', tile));
-      if tile < 228 % adc
-        if strcmp(adc_tile_arch, 'quad')
-          QTConf.Visible = 'on';
-          DTConf.Visible = 'off';
-        else
-          QTConf.Visible = 'off';
-          DTConf.Visible = 'on';
-        end
-      else % dac
-        if strcmp(dac_tile_arch, 'quad')
-          QTConf.Visible = 'on';
-          DTConf.Visible = 'off';
-        else
-          QTConf.Visible = 'off';
-          DTConf.Visible = 'on';
-        end
-      end
-
-      % disable/enable tile configuration tabs in mask
-      tileContainer = msk.getDialogControl(sprintf('Tile%d_container', tile));
-      if tile > lastTile
-        tileContainer.Visible = 'off';
+  for tile = 224:231
+    QTConf = msk.getDialogControl(sprintf('t%d_QuadTileConfig', tile));
+    DTConf = msk.getDialogControl(sprintf('t%d_DualTileConfig', tile));
+    if tile < 228 % adc
+      if strcmp(adc_tile_arch, 'quad')
+        QTConf.Visible = 'on';
+        DTConf.Visible = 'off';
       else
-        tileContainer.Visible = 'on';
+        QTConf.Visible = 'off';
+        DTConf.Visible = 'on';
       end
-    end % tile = 224:231
+    else % dac
+      if strcmp(dac_tile_arch, 'quad')
+        QTConf.Visible = 'on';
+        DTConf.Visible = 'off';
+      else
+        QTConf.Visible = 'off';
+        DTConf.Visible = 'on';
+      end
+    end
 
-    % enable 'System Clocking' configuration tab for gen3 silicon
-    SystemClocking = msk.getDialogControl('SystemClocking');
-    if gen > 1
-        SystemClocking.Visible = 'on';
+    % disable/enable tile configuration tabs in mask
+    tileContainer = msk.getDialogControl(sprintf('Tile%d_container', tile));
+    if tile > lastTile
+      tileContainer.Visible = 'off';
     else
-        SystemClocking.Visible = 'off';
+      tileContainer.Visible = 'on';
     end
+  end % tile = 224:231
 
-    % validate MTS for adc tiles
-    if (mts_adc(1) && ~tiles(1))
-      error('Tile 224 must be enabled with Multi-Tile Synchronization on when using MTS on ADC tiles');
-      return
-    end
+  % enable 'System Clocking' configuration tab for gen3 silicon
+  SystemClocking = msk.getDialogControl('SystemClocking');
+  if gen > 1
+      SystemClocking.Visible = 'on';
+  else
+      SystemClocking.Visible = 'off';
+  end
 
-    % validate MTS for dac tile
-    if (mts_dac(1) && ~tiles(5))
-      error('Tile 228 must be enabled with Multi-Tile Synchronization on when using MTS on DAC tiles');
-      return
-    end
+  % validate MTS for adc tiles
+  if (mts_adc(1) && ~tiles(1))
+    error('Tile 224 must be enabled with Multi-Tile Synchronization on when using MTS on ADC tiles');
+    return
+  end
+
+  % validate MTS for dac tile
+  if (mts_dac(1) && ~tiles(5))
+    error('Tile 228 must be enabled with Multi-Tile Synchronization on when using MTS on DAC tiles');
+    return
+  end
+
+  % Dialog updates and validation also run when the drawing is current.
+  rfdc_system_clocking_config(gcb);
+  plat_blk = find_system(gcs, 'SearchDepth', 1, 'FollowLinks', 'on', ...
+    'LookUnderMasks', 'all', 'Tag', 'xps:xsg');
+  platform = get_param(plat_blk{1}, 'hw_sys');
+
+  % flatstrcell hashes only length(c) elements of each cell array.
+  state_args = {'DrawingVersion', 1, 'Platform', platform, 'Generation', gen, ...
+    'Tiles', tiles, 'ADCSlices', adc_slices, 'DACSlices', dac_slices, ...
+    'ADCTileArch', adc_tile_arch, 'DACTileArch', dac_tile_arch, ...
+    'ADCDigitalData', adc_data_mode(:), 'DACAnalogData', dac_data_mode(:), ...
+    'ADCMixerType', adc_mixer_type(:), 'DACMixerType', dac_mixer_type(:), ...
+    'ADCMixerMode', adc_mixer_mode(:), 'DACMixerMode', dac_mixer_mode(:), ...
+    'ADCWidths', adc_widths, 'DACWidths', dac_widths, ...
+    'ADCEnableMTS', mts_adc, 'DACEnableMTS', mts_dac, ...
+    'RTSPorts', rts_ports, 'ModelName', base_gw_name};
+
+  if force || ~same_state_exact(gcb, state_args{:})
+    check_legacy_rts_wiring(gcb);
 
     % initial position offsets for drawing
     xpos = 0;
     ypos = 40;
-    ypos_rts = 40;
     port_num = 1;
 
-    % trim lines to begin to reuse or delete blocks
+    invalidate_state(gcb);
     delete_lines(gcb);
 
     % update ADC tile interfaces for enabled tiles, interface name mXY_axis: X-Tile index, Y-ADC index
@@ -201,12 +242,11 @@ function [] = rfdc_mask(gcb,force)
       if tiles(t-223) % check if the tile is enabled
         for a = 0:(num_adc_slices-1)
           if adc_slices(t-223,a+1) % check if the slice is on
-            samples_per_cycle = get_param(gcb, ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_sample_per_cycle']);
-            n_bits = str2double(samples_per_cycle)*adcbits;
+            n_bits = adc_widths(t-223,a+1)*adcbits;
 
             if strcmp(adc_tile_arch, 'quad')
               %only draw the gw if this is not an odd tile configured in IQ->IQ mode
-              mixertype = get_param(gcb, ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_mixer_type']);
+              mixertype = adc_mixer_type{t-223,a+1};
               if ~strcmp(mixertype,'Off')
                 maxis = sprintf(maxis_template, t-224, a);
                 [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, adc_gate);
@@ -214,14 +254,13 @@ function [] = rfdc_mask(gcb,force)
             else
               % If not a quad tile we need to look at the mixer/digital output to determine what ports to activate.
               % The quad tile outputs IQ on the same stream. The Dual tile uses the alternate adc path
-              digital_mode_param = ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_digital_output'];
-              mixer_mode_param   = ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a), '_mixer_mode'];
-              if chk_param(gcb, digital_mode_param, 'Real')
+              mixer_mode = adc_mixer_mode{t-223,a+1};
+              if strcmpi(adc_data_mode{t-223,a+1}, 'Real')
                 maxis = sprintf(maxis_template, t-224, 2*a);
                 [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, adc_gate);
 
               else % digital mode is I/Q
-                if chk_param(gcb, mixer_mode_param, 'Real -> I/Q')
+                if strcmpi(mixer_mode, 'Real -> I/Q')
                   %only need to draw the one port, not two at a time
                   maxis = sprintf(maxis_template, t-224, 2*a);
                   [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, adc_gate);
@@ -229,7 +268,7 @@ function [] = rfdc_mask(gcb,force)
                   maxis = sprintf(maxis_template, t-224, 2*a+1);
                   [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, adc_gate);
 
-                elseif chk_param(gcb, mixer_mode_param, 'I/Q -> I/Q')
+                elseif strcmpi(mixer_mode, 'I/Q -> I/Q')
                   % In this case ADC 1 must be enabled so here we are assuming that the gui logic has been
                   % correct to pass adc = [0 ,1] and the both interfaces will be subsequently created
                   maxis = sprintf(maxis_template, t-224, a);
@@ -237,50 +276,41 @@ function [] = rfdc_mask(gcb,force)
 
                 else
                   if mod(a,2) %if odd slice, might have mixer mode mode 'off'
-                    if chk_param(gcb, ['t', num2str(t), '_', adc_prefix, '_adc', num2str(a-1), '_mixer_mode'], 'I/Q -> I/Q')
+                    if strcmpi(adc_mixer_mode{t-223,a}, 'I/Q -> I/Q')
                         %good to go, don't need to make a gw for this
                     else
                       errstr = 'Unexpected value %s for Odd Slice Mixer Mode detected when ADC Ditital Ouput is I/Q mode, this is a bug';
-                      error(sprintf(errstr, get_param(gcb, mixer_mode_param)));
+                      error(sprintf(errstr, mixer_mode));
                     end
                   else
                     errstr = 'Unexpected value %s for Even Slice Mixer Mode detected when ADC Ditital Ouput is I/Q mode, this is a bug';
-                    error(sprintf(errstr, get_param(gcb, mixer_mode_param)));
+                    error(sprintf(errstr, mixer_mode));
                   end
                 end
               end
             end % strcmp(adc_tile_arc, 'qaud')
           end
-          dec_interp_opts(gcb, t, a);
         end % a = adcs
       end
     end % t = tiles
-
-    if rts_ports
-      % rts ports ground the simulation inputs; do not update the global `port_num` to not have ghost input ports
-      add_rts_ports(gcb, gen, mts_adc_enabled, adc_tile_arch, num_adc_slices, tiles, adc_slices, port_num);
-    end
 
     % update DAC tiles
     for t = 228:lastTile
       if tiles(t-223) % check if the tile is on
         for a = 0:(num_dac_slices-1)
           if dac_slices(t-227,a+1) % check if the slice is on
-            samples_per_cycle = get_param(gcb, ['t', num2str(t), '_', dac_prefix, '_dac', num2str(a), '_sample_per_cycle']);
-            n_bits = str2double(samples_per_cycle)*adcbits;
+            n_bits = dac_widths(t-227,a+1)*adcbits;
 
             if strcmp(dac_tile_arch, 'quad')
               % only make port if this is not a odd slice used in IQ->IQ
-              mixertype = get_param(gcb, ['t', num2str(t), '_', dac_prefix, '_dac', num2str(a), '_mixer_type']);
+              mixertype = dac_mixer_type{t-227,a+1};
               if ~strcmp(mixertype,'Off')
                 maxis = sprintf(saxis_template, t-228, a);
                 [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, dac_gate);
               end
 
             else % dac dual-tile stuff
-              analog_mode_param = ['t', num2str(t), '_', dac_prefix, '_dac', num2str(a), '_analog_output'];
-              mixer_mode_param   = ['t', num2str(t), '_', dac_prefix, '_dac', num2str(a), '_mixer_mode'];
-              if chk_param(gcb, analog_mode_param, 'Real')
+              if strcmpi(dac_data_mode{t-227,a+1}, 'Real')
                 maxis = sprintf(saxis_template, t-228, a);
                 [ypos, port_num] = add_gw(gcb, base_gw_name, gw_arith_type, n_bits, gw_bin_pt, maxis, port_num, xpos, ypos, dac_gate);
 
@@ -293,26 +323,69 @@ function [] = rfdc_mask(gcb,force)
               end
             end % strcmp(dac_tile_arch, 'quad')
           end
-          dec_interp_opts(gcb, t, a)
         end % a = dacs
       end
     end % t = tiles
 
-    % setup system clocking tab based on platform info
-    rfdc_system_clocking_config(gcb);
+    if rts_ports
+      % Append the RTS inport and outport pairs after all converter data pairs.
+      add_rts_ports(gcb, gen, mts_adc_enabled, adc_tile_arch, num_adc_slices, tiles, adc_slices, port_num);
+    end
 
-    % save state to compare against on next call to the mask
-    save_state(gcb,'DACEnableMTS', mts_dac_enabled, 'ADCEnableMTS', mts_adc_enabled,'RTSPorts',rts_ports,...
-                    'Tiles',tiles,'ADCSlices',adc_slices,'DACSlices',dac_slices,'ADCTileArch',adc_tile_arch,...
-                    'DACTileArch',dac_tile_arch,'ModelName',base_gw_name);
-
-    % delete interfaces for disabled tiles
     clean_blocks(gcb);
+    save_state(gcb, state_args{:});
   end % ~same_state
 
 end % function rfdc_mask
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+function validate_nco_phase(blk, msk, slice)
+  field = [slice, 'nco_phase'];
+  if isempty(msk.getParameter(field))
+    return  % Older masks use the IP default.
+  end
+  phase = eval_param(blk, field);
+  if ischar(phase)
+    phase = str2double(phase);
+  end
+  if ~isnumeric(phase) || ~isscalar(phase) || ~isreal(phase) || ...
+      ~isfinite(phase) || phase ~= fix(phase) || phase < -180 || phase > 180
+    error('casper:RFDCInvalidNCOPhase', ...
+      '%s: %s must be a whole number of degrees between -180 and 180 (mask value "%s").', ...
+      blk, field, get_param(blk, field));
+  end
+end
+
+function check_legacy_rts_wiring(gcb)
+  % A saved RTS port may precede a DAC port because both used the same
+  % ordinal. In that case the parent lines alone cannot tell us the intent.
+  handles = get_param(gcb, 'PortHandles');
+  types = {'Inport', 'Outport'};
+  dac_patterns = {'^s[0-3][0-3]_axis_tdata$', '^s[0-3][0-3]_axis_tdata_sim$'};
+  rts_patterns = {'^adc[0-3]_rts_in$', '^adc[0-3]_rts_out$'};
+  for k = 1:numel(types)
+    blocks = find_system(gcb, 'SearchDepth', 1, 'LookUnderMasks', 'all', 'BlockType', types{k});
+    if numel(blocks) < 2
+      continue
+    end
+    [ordinals, order] = sort(cellfun(@str2double, get_param(blocks, 'Port')));
+    names = get_param(blocks(order), 'Name');
+    first_rts = find(~cellfun(@isempty, regexp(names, rts_patterns{k}, 'once')), 1, 'first');
+    last_dac = find(~cellfun(@isempty, regexp(names, dac_patterns{k}, 'once')), 1, 'last');
+    if ~isempty(first_rts) && ~isempty(last_dac) && first_rts < last_dac
+      ports = handles.(types{k});
+      for i = first_rts:last_dac
+        if get_param(ports(ordinals(i)), 'Line') ~= -1
+          error('casper:RFDCWiringMigration', ...
+            ['%s has a legacy DAC/RTS port order with a connected parent line at %s. ' ...
+             'Record and disconnect the affected parent lines, update the mask, then reconnect by signal name.'], ...
+            gcb, names{i});
+        end
+      end
+    end
+  end
+end
 
 function [ypos, port_num] = add_gw(gcb, base_gw_name, arith_type, n_bits, bin_pt, maxis, port_num, xpos, ypos, type)
   if type == 1 %1 is adc

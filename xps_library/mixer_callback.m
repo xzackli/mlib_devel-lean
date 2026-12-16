@@ -113,6 +113,9 @@ function [] = mixer_callback(gcb, tile, slice, arch)
 
           oddslice_samp_per_cycle  = ['t', num2str(tile), '_', prefix, '_dac', num2str(a+1), '_sample_per_cycle'];
           evenslice_samp_per_cycle = ['t', num2str(tile), '_', prefix, '_dac', num2str(a), '_sample_per_cycle'];
+          % Refresh both menus after changing the odd slice's interpolation.
+          % Either slice may still have only the no-width option.
+          update_axis_clk_label(gcb,tile);
           set_param(gcb, oddslice_samp_per_cycle, get_param(gcb, evenslice_samp_per_cycle));
 
           oddslice_nyquist_zone  = ['t', num2str(tile), '_', prefix, '_dac', num2str(a+1), '_nyquist_zone'];

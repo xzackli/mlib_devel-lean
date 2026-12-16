@@ -5,6 +5,7 @@ from constraints import PortConstraint, ClockConstraint, RawConstraint, ClockGro
 from helpers import tcl_word
 
 import math
+from decimal import Decimal, InvalidOperation
 import os
 import struct
 from math import floor
@@ -46,6 +47,7 @@ class rfdc(YellowBlock):
     'mixer_type'      : {'param' : 'ADC_Mixer_Type{:d}{:d}',       'fmt' : "{{:d}}"},
     'mixer_mode'      : {'param' : 'ADC_Mixer_Mode{:d}{:d}',       'fmt' : "{{:d}}"},
     'nco_freq'        : {'param' : 'ADC_NCO_Freq{:d}{:d}',         'fmt' : "{{:.5f}}"}, # ADC suffix {:d} is 0-3 # TODO: how many digits to add? was 3, upped to 5 for zcu111 tests
+    'nco_phase'       : {'param' : 'ADC_NCO_Phase{:d}{:d}',        'fmt' : "{{:d}}"},
     'coarse_freq'     : {'param' : 'ADC_Coarse_Mixer_Freq{:d}{:d}','fmt' : "{{:d}}"},
     'nyquist_zone'    : {'param' : 'ADC_Nyquist{:d}{:d}',          'fmt' : "{{:d}}"},
     'cal_mode'        : {'param' : 'ADC_CalOpt_Mode{:d}{:d}',      'fmt' : "{{:d}}"}
@@ -59,6 +61,7 @@ class rfdc(YellowBlock):
     'mixer_type'      : {'param' : 'DAC_Mixer_Type{:d}{:d}',          'fmt' : "{{:d}}"},
     'mixer_mode'      : {'param' : 'DAC_Mixer_Mode{:d}{:d}',          'fmt' : "{{:d}}"},
     'nco_freq'        : {'param' : 'DAC_NCO_Freq{:d}{:d}',            'fmt' : "{{:.5f}}"}, # DAC suffix {:d} is 0-3 # TODO: how many digits to add? was 3, upped to 5 for zcu111 tests
+    'nco_phase'       : {'param' : 'DAC_NCO_Phase{:d}{:d}',           'fmt' : "{{:d}}"},
     'coarse_freq'     : {'param' : 'DAC_Coarse_Mixer_Freq{:d}{:d}',   'fmt' : "{{:d}}"},
     'nyquist_zone'    : {'param' : 'DAC_Nyquist{:d}{:d}',             'fmt' : "{{:d}}"},
     'decode_mode'     : {'param' : 'DAC_Decoder_Mode{:d}{:d}',        'fmt' : "{{:d}}"}
@@ -339,6 +342,8 @@ class rfdc(YellowBlock):
           if attr_key in self.blk:
             setattr(a, adc_attr, self.blk[attr_key])
 
+        if str(tidx-224)+str(aidx) in self.enabled_adcs:
+          self.configure_nco_phase(a, adc_mask_fmt.format(tidx, self.adc_tile_arch, aidx, 'nco_phase'))
         self.adcs.append(a)
 
     for tidx in self.enabled_dac_tiles:
@@ -358,6 +363,8 @@ class rfdc(YellowBlock):
           if attr_key in self.blk:
             setattr(d, dac_attr, self.blk[attr_key])
 
+        if str(tidx-228)+str(didx) in self.enabled_dacs:
+          self.configure_nco_phase(d, dac_mask_fmt.format(tidx, self.dac_tile_arch, didx, 'nco_phase'))
         self.dacs.append(d)
 
     if self.blk['ADCRTS']:
@@ -435,6 +442,24 @@ class rfdc(YellowBlock):
         '\n\nERROR: expected rfdc core axi stream clock rate {:.3f} MHz on tile {:d} '
         'does not match platform selected clock rate of {} MHz ({:.3f} MHz label).\n'.format(
             tile_rate, tidx, platform_rate, expected_label))
+
+  def configure_nco_phase(self, converter_slice, phase_key):
+    if not hasattr(converter_slice, 'nco_phase'):
+      return
+
+    if getattr(converter_slice, 'mixer_type', None) != 'Fine':
+      del converter_slice.nco_phase
+      return
+
+    phase = converter_slice.nco_phase
+    try:
+      degrees = Decimal(str(phase))
+    except InvalidOperation:
+      degrees = Decimal('NaN')
+    if not degrees.is_finite() or not -180 <= degrees <= 180 or degrees != degrees.to_integral_value():
+      self.throw_error(f'{self.fullpath}: {phase_key}={phase!r} must be a whole number '
+                       f'between -180 and 180 degrees.')
+    converter_slice.nco_phase = int(degrees)
 
   def modify_top(self, top):
     # instantiate rfdc
@@ -857,8 +882,7 @@ class rfdc(YellowBlock):
             tcl_cmds['pre_synth'] += self.build_config_cmd(a, self.adc_attr_map, tidx, 2*n_aidx+1)
 
     for tidx in self.enabled_dac_tiles:
-      t = self.tiles[tidx+4] # need to check this vor various enabled/disabled tiles
-      # if I remember right, .tiles has every tile, regardless of whether it's enabled, so it might just be tidx+4
+      t = self.tiles[len(self.adc_tiles) + tidx]
       tcl_cmds['pre_synth'] += self.build_config_cmd(t, self.dac_tile_attr_map, tidx)
 
       for didx in self.enabled_dacs:
@@ -965,24 +989,16 @@ class rfdc(YellowBlock):
 
     # create board interface ports for axis data/clk/reset pins and dac tile output clock for each enabled tile
     for tidx in self.enabled_dac_tiles:
-      t = self.tiles[tidx] # is this wrong? shouldn't it be offset by the num of adc tiles? See line 708 (because see how the wrong tile may be used in line 798?
-      # gen3 parts support clock forwarding, user provides information about provided clock to the board sources in simulink mask (e.g.,
-      # current gen3 xilinx eval boards only have clocks coming to 2 adc and 2 dac tiles, requiring clocks to be forwarded)
-      if self.gen > 1:
-        if (self.blk['t{:d}_dac_clk_src'.format(tidx+228)]-224 == tidx+4):
-          # create port for input sample clock
-          tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_n'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=t.ref_clk*1e6))
-          tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_p'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=t.ref_clk*1e6))
-      else:
-        if (self.rfdc_conf['tile{:d}'.format(tidx+228)]['dac_clk_src'] == tidx+4):
-          tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_n'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=t.ref_clk*1e6))
-          tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_p'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=t.ref_clk*1e6))
+      t = self.tiles[len(self.adc_tiles) + tidx]
+      if t.clk_src == tidx + 4: # Only self-sourced tiles have reference input pins.
+        ref_hz = round(t.ref_clk * 1e6)
+        tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_n'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=ref_hz))
+        tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('dac{:d}_clk_p'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=ref_hz))
 
       # create board design output ports for the enabled tile clocks
       tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('clk_dac{:d}'.format(tidx), port_dir='out', port_type='clk'))
-      # create port for m_axis_aclk for each tile enabled
-      tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('s{:d}_axis_aclk'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=t.clk_out*1e6)) # clk out is mhz
-      # create port for m_axis_aresetn for each tile enabled
+      # create ports for the AXI stream clock and reset for each enabled tile
+      tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('s{:d}_axis_aclk'.format(tidx), port_dir='in', port_type='clk', clk_freq_hz=round(t.axi_stream_clk * 1e6)))
       tcl_cmds['pre_synth'].append(self.add_tcl_bd_port('s{:d}_axis_aresetn'.format(tidx), port_dir='in', port_type='rst'))
       # create port vout and m_axis ports for each tile enable
       for didx in self.enabled_dacs:

@@ -1,16 +1,12 @@
-function dec_interp_opts(gcb, tile, slice)
+function dec_interp_opts(gcb, tile, slice, gen, prefix)
 
-  [gen, adc_tile_arch, dac_tile_arch, ~, ~, ~, ~] = get_rfsoc_properties(gcb);
-  if tile < 228
-    tile_arch = adc_tile_arch;
-  else
-    tile_arch = dac_tile_arch;
-  end
-
-  if strcmp(tile_arch, 'quad')
+  if nargin < 5  % Mask callbacks only pass block, tile and slice.
+    [gen, adc_tile_arch, dac_tile_arch] = get_rfsoc_properties(gcb);
+    if (tile < 228 && strcmp(adc_tile_arch, 'quad')) || (tile >= 228 && strcmp(dac_tile_arch, 'quad'))
       prefix = 'QT';
-  elseif strcmp(tile_arch, 'dual')
+    else
       prefix = 'DT';
+    end
   end
 
   switch gen
@@ -32,5 +28,13 @@ function dec_interp_opts(gcb, tile, slice)
       opts = opts(2:end);
     end
   end
-  msk.getParameter(param).TypeOptions = opts;
+  % Replacing TypeOptions can reset a legal saved factor on either converter.
+  selection = get_param(gcb, param);
+  popup = msk.getParameter(param);
+  if ~isequal(popup.TypeOptions(:), opts(:))
+    popup.TypeOptions = opts;
+    if any(strcmp(opts, selection)) && ~strcmp(get_param(gcb, param), selection)
+      set_param(gcb, param, selection);
+    end
+  end
 end

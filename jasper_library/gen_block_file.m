@@ -182,7 +182,15 @@ for n = 1:length(xps_blks)
         catch exp
             error('ERROR: %s\n\nblock(%s) param(%s) could not be evaluated.\n', exp.message, xps_blks{n}, field);
         end
-        if strcmp(tag, 'xps:sw_reg') && strcmp(field, 'init_val') && ...
+        % Jasper checks these integer IP settings against the evaluated mask
+        % value. Default num2str precision can turn a near-integer into an integer.
+        if (isnumeric(val) || islogical(val)) && ...
+                ((strcmp(tag, 'xps:vla_dts') && strcmp(fields{m}, 'mux_factor_bits')) || ...
+                 (strcmp(tag, 'xps:rfdc') && endsWith(fields{m}, '_nco_phase')))
+            val = mat2str(val, 17);
+            fprintf(fid, '    %s: %s\n', field, val);
+            continue;
+        elseif strcmp(tag, 'xps:sw_reg') && strcmp(field, 'init_val') && ...
                 strcmp(get_param(xps_blks{n}, 'io_dir'), 'From Processor')
             if ischar(val) || isstring(val)
                 val = hex2dec(val);

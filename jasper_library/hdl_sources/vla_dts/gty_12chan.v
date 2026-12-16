@@ -50,9 +50,19 @@ module gty_12chan #(
 
   wire [N_REFCLOCKS-1:0] mgtrefclk;
 
+  (* ASYNC_REG = "TRUE" *) reg [1:0] slip_reset = 2'b11;
+  always @(posedge clkout or posedge rst) begin
+    if (rst)
+      slip_reset <= 2'b11;
+    else
+      slip_reset <= {slip_reset[0], 1'b0};
+  end
+
+  // Track held inputs through reset release without issuing a slide.
   reg [11:0] gearbox_slipR;
-  wire [11:0] gearbox_slip_strobe = gearbox_slip & ~gearbox_slipR;
-  reg gearbox_slip_strobeR;
+  reg [11:0] gearbox_slip_strobeR;
+  wire [11:0] gearbox_slip_strobe = slip_reset[1] ? 12'b0 :
+                                     gearbox_slip & ~gearbox_slipR;
   always @(posedge clkout) begin
     gearbox_slipR <= gearbox_slip;
     gearbox_slip_strobeR <= gearbox_slip_strobe;
@@ -140,7 +150,8 @@ module gty_12chan #(
   end
   
 
-  wire [11:0] bitslip_signal = gearbox_slip_strobeR | gearbox_slip_strobe;
+  wire [11:0] bitslip_signal = slip_reset[1] ? 12'b0 :
+                              gearbox_slip_strobeR | gearbox_slip_strobe;
 
   case(INSTANCE_NUMBER)
     0 : begin

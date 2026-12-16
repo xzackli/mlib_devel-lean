@@ -49,8 +49,9 @@ red_pitaya_reset_sync dsp_reset_sync (DSP_CLK_IN, Reset || DSP_RST_IN, DspReset)
 
 //Register in ADC Data for both channels and wait for
 //a pipeline of 16 clock cycles before asserting data
-//valid in. This also converts from offset binary to
-//twos complement (inverts MSB)
+//valid in. Convert offset binary to two's complement with inverted
+//polarity: keep the MSB and complement the lower bits. For 10 bits,
+//input codes 0 and 1023 produce +511 and -512, respectively.
 always @(posedge ADC_CLK_IN or posedge AdcReset) begin
   if (AdcReset == 1'b1) begin
     sAdc0DataIIn[15:0] <= 16'b0;

@@ -201,13 +201,23 @@ wire [N_INPUTS-1:0] def_resync;
 assign bitslip_int = ~def_resync;
 
 wire [N_INPUTS-1:0] faux_lock;
+(* ASYNC_REG = "TRUE" *) reg [1:0] rx_lock_reset = 2'b11;
+always @(posedge gt_clkout or posedge rst) begin
+  if (rst)
+    rx_lock_reset <= 2'b11;
+  else
+    rx_lock_reset <= {rx_lock_reset[0], 1'b0};
+end
+
 reg [N_INPUTS*OUTPUT_DWIDTH - 1 : 0] bitslip_delay;
 generate
 for (genvar i=0; i<12; i=i+1) begin
   always @(posedge gt_clkout) begin
     bitslip_delay[OUTPUT_DWIDTH*(i+1) - 1 : OUTPUT_DWIDTH*i] <= {bitslip_delay[128*(i+1) - 2 : 128*i], bitslip_int[i]};
   end
-  assign faux_lock[i] = bitslip_delay[OUTPUT_DWIDTH*(i+1) - 1 : OUTPUT_DWIDTH*i] == {OUTPUT_DWIDTH{1'b0}};
+  // Hold the deformatter in loss-of-lock until the receive clock restarts.
+  assign faux_lock[i] = !rx_lock_reset[1] &&
+      bitslip_delay[OUTPUT_DWIDTH*(i+1) - 1 : OUTPUT_DWIDTH*i] == {OUTPUT_DWIDTH{1'b0}};
 end
 endgenerate
 
@@ -319,6 +329,7 @@ wb_dts_attach wb_dts_attach_inst(
     .SELECT_WIDTH(4)
   ) dts_reorder_inst[N_INPUTS-1:0] (
     .clk(gt_clkout),
+    .lock_reset(rx_lock_reset[1]),
     .sel(mux_control),
     .din(def_frame_out),
     .din_locked(def_locked_out),
@@ -387,5 +398,25 @@ wb_dts_attach wb_dts_attach_inst(
     .dout(dout)
   );
 
-  assign locked = {12{1'b1}}; // TODO: Remove this port.
+  // Per-logical-lane frame lock status in the user clock domain.
+  (* ASYNC_REG = "TRUE" *) reg [1:0] user_lock_reset = 2'b11;
+  always @(posedge clkout or posedge rst) begin
+    if (rst)
+      user_lock_reset <= 2'b11;
+    else
+      user_lock_reset <= {user_lock_reset[0], 1'b0};
+  end
+
+  (* ASYNC_REG = "TRUE" *) reg [N_INPUTS-1:0] lock_meta = {N_INPUTS{1'b0}};
+  (* ASYNC_REG = "TRUE" *) reg [N_INPUTS-1:0] lock_sync = {N_INPUTS{1'b0}};
+  always @(posedge clkout or posedge user_lock_reset[1]) begin
+    if (user_lock_reset[1]) begin
+      lock_meta <= {N_INPUTS{1'b0}};
+      lock_sync <= {N_INPUTS{1'b0}};
+    end else begin
+      lock_meta <= reorder_locked_out;
+      lock_sync <= lock_meta;
+    end
+  end
+  assign locked = lock_sync;
 endmodule

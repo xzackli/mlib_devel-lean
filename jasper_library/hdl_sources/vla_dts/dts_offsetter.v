@@ -119,7 +119,7 @@ module dts_offsetter #(
     assign dout         = fifo_dout[127:0];
   end else if (MUX_FACTOR_BITS == 1) begin
     assign fifo_din = {4'b0, din_one_sec, din_ten_sec, din_index, din_sync, din[63:0],
-                       4'b0, din_one_sec, din_ten_sec, din_index, din_sync, din[128:127]};
+                       4'b0, din_one_sec, din_ten_sec, din_index, din_sync, din[127:64]};
     assign dout_one_sec = fifo_dout[67];
     assign dout_ten_sec = fifo_dout[66];
     assign dout_index   = fifo_dout[65];
@@ -138,7 +138,7 @@ module dts_offsetter #(
   end
   endgenerate 
 
-  dts_offset_fifo (
+  dts_offset_fifo offset_fifo_inst (
     .rst(rst),
     // Write side
     .wr_clk(clk_in),

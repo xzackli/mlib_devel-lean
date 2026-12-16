@@ -1,13 +1,20 @@
 function of_detect_bus_init(cur_block_name, varargin)
 
 defaults = {};
-if same_state(cur_block_name, 'defaults', defaults, varargin{:}), return, end
+nStreams = get_var('nStreams', 'defaults', defaults, varargin{:});
+if ~isnumeric(nStreams) || ~isscalar(nStreams) || ~isreal(nStreams) || ...
+        ~isfinite(nStreams) || nStreams < 2 || mod(nStreams, 2) ~= 0
+    error('nStreams must be an even integer of at least two; streams are paired across the two halves.');
+end
+bit_width = get_var('bit_width', 'defaults', defaults, varargin{:});
+validateattributes(bit_width, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, mfilename, 'bit_width');
+state_args = {'defaults', defaults, 'drawing_version', 2, varargin{:}};
+if same_state(cur_block_name, state_args{:}), return, end
 
 check_mask_type(cur_block_name, 'of_detect_bus');
+invalidate_state(cur_block_name);
 munge_block(cur_block_name, varargin{:});
 
-nStreams = get_var('nStreams', 'defaults', defaults, varargin{:});
-bit_width = get_var('bit_width', 'defaults', defaults, varargin{:});
 delete_lines(cur_block_name);
 
 num_ddr_streams = nStreams/2;
@@ -22,6 +29,7 @@ for k=0:num_ddr_streams-1,
     in1_pos = [45, 58+85*k, 75, 72+85*k];
     
     reuse_block(cur_block_name, ['of', num2str(k)], 'xps_library/ADCs/of1', ...
+        'n_adc_bits', num2str(bit_width), 'bit_num', num2str(k), ...
         'Position', of_pos);
     reuse_block(cur_block_name, ['s', num2str(k)], 'built-in/Inport', ...
         'Position', in0_pos, 'Port', num2str(k+1));
@@ -29,8 +37,6 @@ for k=0:num_ddr_streams-1,
         'Position', in1_pos, 'Port', num2str(k+num_ddr_streams+1));
     add_line(cur_block_name, ['s', num2str(k), '/1'], ['of', num2str(k), '/1']);
     add_line(cur_block_name, ['s', num2str(k+num_ddr_streams), '/1'], ['of', num2str(k), '/2']);
-    
-    % Set the bus bit position
     
     % Connect to the adder block
     add_line(cur_block_name, ['of', num2str(k), '/1'], ['Add/', num2str(k+1)]);
@@ -50,6 +56,6 @@ end
 add_line(cur_block_name, 'Add/1', 'overflow/1');
 
 clean_blocks(cur_block_name);
-save_state(cur_block_name, 'defaults', defaults, varargin{:});
+save_state(cur_block_name, state_args{:});
    
 end

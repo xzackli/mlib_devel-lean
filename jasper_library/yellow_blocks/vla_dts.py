@@ -9,7 +9,29 @@ dts_qsfp_modprsl[0:2] (LOC & IOSTD) # ModPrsL signal for the 3 QSFP ports. Pulle
 """
 
 class vla_dts(YellowBlock):
+    def __init__(self, blk, platform, hdl_root=None):
+        # Toolflow constructs a fresh platform for each peripheral build.
+        self.platform = platform
+        super().__init__(blk, platform, hdl_root=hdl_root)
+        platform._next_dts_instance = self.inst_id + 1
+
+    def _get_id(self):
+        # Reserve the candidate only after YellowBlock initialization succeeds.
+        return getattr(self.platform, '_next_dts_instance', 0)
+
     def initialize(self):
+        if self.inst_id not in (0, 1):
+            self.throw_error(f'{self.fullpath}: DTS GTY instance {self.inst_id} is unsupported; use instance 0 or 1.')
+
+        mux_factor_bits = getattr(self, 'mux_factor_bits', 2)
+        try:
+            supported_mux = float(mux_factor_bits) == 2
+        except (TypeError, ValueError, OverflowError):
+            supported_mux = False
+        if not supported_mux:
+            self.throw_error(f'{self.fullpath}: mux_factor_bits must be 2 for the shared DTS FIFO; got {mux_factor_bits!r}.')
+        self.mux_factor_bits = 2
+
         self.add_source('vla_dts/deformatter/*.vhd')
         self.add_source('vla_dts/*.v')
         #self.add_source('vla_dts/dts_offset_fifo.xci')
@@ -36,7 +58,6 @@ class vla_dts(YellowBlock):
                 self.unique_clocks += [c]
         self.n_clocks = len(self.unique_clocks)
         self.clock_indices = [self.unique_clocks.index(c) for c in self.pinconf['phys_clocks']]
-        self.mux_factor_bits = 2
 
     def modify_top(self,top):
         module = 'dts_gty_rx'

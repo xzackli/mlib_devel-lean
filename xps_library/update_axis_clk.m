@@ -64,43 +64,6 @@ function [] = update_axis_clk(gcb, tile)
       % and so should default to the min and then set it in the popup.
       msk.getParameter(['t', num2str(tile), '_', prefix, '_adc', num2str(a), '_sample_per_cycle']).TypeOptions = compose('%d', w(I));
     end
-
-  else % dac
-    for a = n_slices
-      % determine choices for samples per clock
-      w = 1:16;
-
-      % PG269, quad tiles dacs have I/Q data appear on the same interface in complex
-      % pairs. E.g., 2 samples is one I and one Q sample
-      mixer_mode_str = get_param(gcb, ['t', num2str(tile), '_', prefix, '_dac', num2str(a), '_mixer_mode']);
-      mixer_mode_is_IQ = strcmp(mixer_mode_str, 'I/Q -> Real') || strcmp(mixer_mode_str, 'I/Q -> I/Q');
-      if mixer_mode_is_IQ
-        w = w(2:2:end);
-      end
-
-      intermode_str = get_param(gcb, ['t', num2str(tile), '_', prefix, '_dac', num2str(a), '_inter_mode']);
-      inter_match = regexp(intermode_str, '([0-9]*)x', 'tokens');
-      % do not check if empty match, assuming a valid factor will be matched
-      factor  = str2double(inter_match{1}{1});
-
-      sys_clk_mhz = (sample_rate_mhz/factor)./w;
-      if QuadTile
-        if chk_param(gcb, ['t', num2str(tile), '_', prefix, '_dac', num2str(a), '_analog_output'], 'I/Q')
-          sys_clk_mhz = 2*sys_clk_mhz;
-        end
-      end
-      sys_clk_mhz = round(sys_clk_mhz, 3);
-
-      clk_max_mhz = 512.0;
-      I = find(sys_clk_mhz <= clk_max_mhz);
-      % the required `sys_clocks` for the seleceted parallel samples `w`
-      % are at, sys_clk_mhz(I) w(I), respectively.
-
-      % TODO: AXI required clock is correct for at least one of the values in the
-      % updated 'samples per cycle' popup. but when that popup is set it overrides
-      % and so should default to the min and then set it in the popup.
-      msk.getParameter(['t', num2str(tile), '_', prefix, '_dac', num2str(a), '_sample_per_cycle']).TypeOptions = compose('%d', w(I));
-    end
   end
   update_axis_clk_label(gcb, tile);
 

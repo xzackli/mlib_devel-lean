@@ -6,6 +6,7 @@ module dts_reorder #(
     parameter SELECT_WIDTH = 4
   ) (
     input clk,
+    input lock_reset,
     input [SELECT_WIDTH-1:0] sel,
 
     input [INPUT_WIDTH * N_INPUTS - 1:0] din,
@@ -35,11 +36,17 @@ module dts_reorder #(
     // equivalent to din[(sel+1)*INPUT_WIDTH-1:sel*INPUT_WIDTH]; which
     // verilog doesn't permit for non-constant `sel`
     dout_reg <= din[(sel+1)*INPUT_WIDTH-1 -: INPUT_WIDTH];
-    dout_locked_reg  <= din_locked[sel];
     dout_one_sec_reg <= din_one_sec[sel];
     dout_ten_sec_reg <= din_ten_sec[sel];
     dout_index_reg   <= din_index[sel];
     dout_sync_reg    <= din_sync[sel];
+  end
+
+  always @(posedge clk or posedge lock_reset) begin
+    if (lock_reset)
+      dout_locked_reg <= 1'b0;
+    else
+      dout_locked_reg <= din_locked[sel];
   end
 
   // output assignments
