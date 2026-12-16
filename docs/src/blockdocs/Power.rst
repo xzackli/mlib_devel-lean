@@ -31,11 +31,15 @@ Computes the power of a complex number.
 Mask Parameters 
 ----------------
 
-+-------------+------------+------------------------------------+
-| Parameter   | Variable   | Description                        |
-+=============+============+====================================+
-| Bit Width   | BitWidth   | The number of bits in its input.   |
-+-------------+------------+------------------------------------+
++--------------+-----------------+----------------------------------------+
+| Parameter    | Variable        | Description                            |
++==============+=================+========================================+
+| Bit Width    | BitWidth        | The number of bits in its input.       |
++--------------+-----------------+----------------------------------------+
+| Mult Latency | mult\_latency   | Multiplier latency, defaults to 3.     |
++--------------+-----------------+----------------------------------------+
+| Add Latency  | add\_latency    | Adder latency, defaults to 2.          |
++--------------+-----------------+----------------------------------------+
 
 Ports 
 ------
@@ -45,13 +49,13 @@ Ports
 +=========+=======+========================================+=================================================================================================================+
 | c       | IN    | 2\*BitWidth Fixed point                | A complex number whose higher BitWidth bits are its real part and lower BitWidth bits are its imaginary part.   |
 +---------+-------+----------------------------------------+-----------------------------------------------------------------------------------------------------------------+
-| power   | OUT   | UFix\_(2\*BitWidth)\_(2\*BitWidth-1)   | The computed power of the input complex number.                                                                 |
+| power   | OUT   | UFix\_(2\*BitWidth+1)\_(2\*BitWidth)   | The computed power of the input complex number.                                                                 |
 +---------+-------+----------------------------------------+-----------------------------------------------------------------------------------------------------------------+
 
 Description 
 ------------
 Usage 
 ^^^^^^
-The power block typically has a latency of 5 and will compute the power
-of its input by taking the sum of the squares of its real and imaginary
-components.
+The power block sums the squares of its real and imaginary input
+components. Its latency is the multiplier latency plus the adder latency
+(5 clocks by default).

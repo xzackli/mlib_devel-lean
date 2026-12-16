@@ -40,10 +40,8 @@ function complex_conj_init(blk, varargin)
     'csp_latency', 1, ...
     'overflow', 'Wrap', ...
     'reg_retiming', 'on', ...
+    'draw_version', 2, ... % Rebuild legacy drawings that may have lost their wiring.
   };
-
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  check_mask_type(blk, 'complex_conj');
 
   % Retrieve values from mask fields.
   n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -56,9 +54,43 @@ function complex_conj_init(blk, varargin)
   latency           = get_var('csp_latency', 'defaults', defaults, varargin{:});
   overflow          = get_var('overflow', 'defaults', defaults, varargin{:});
 
+  % Validate every active edit before a cache hit can skip the redraw.
   validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
     mfilename, 'n_inputs');
   n_inputs = double(n_inputs);
+  if n_inputs > 0
+    if strcmp(floating_point, 'on') || isequal(floating_point, 1)
+      [component_width, exp_width, frac_width, float_type_sel] = bus_float_format(float_type, exp_width, frac_width);
+      float_en = 'on';
+      bin_pt = 0;
+    else
+      validateattributes(n_bits, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+        mfilename, 'n_bits');
+      component_width = double(n_bits);
+      if islogical(bin_pt)
+        bin_pt = double(bin_pt);
+      end
+      validateattributes(bin_pt, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '<=', component_width}, ...
+        mfilename, 'bin_pt');
+      float_en = 'off';
+      float_type_sel = 'single';
+      exp_width = 8;
+      frac_width = 24;
+    end
+    validateattributes(latency, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+      mfilename, 'csp_latency');
+    switch overflow
+      case 'Wrap', of = '0';
+      case 'Saturate', of = '1';
+      case 'Flag as error', of = '2';
+      otherwise, error('Invalid conjugator overflow mode');
+    end
+  end
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  check_mask_type(blk, 'complex_conj');
+
+  %default setup for library
   if n_inputs == 0
     begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
@@ -67,32 +99,6 @@ function complex_conj_init(blk, varargin)
     return;
   end
 
-  if strcmp(floating_point, 'on') || isequal(floating_point, 1)
-    [component_width, exp_width, frac_width, float_type_sel] = bus_float_format(float_type, exp_width, frac_width);
-    float_en = 'on';
-    bin_pt = 0;
-  else
-    validateattributes(n_bits, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
-      mfilename, 'n_bits');
-    component_width = double(n_bits);
-    if islogical(bin_pt)
-      bin_pt = double(bin_pt);
-    end
-    validateattributes(bin_pt, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '<=', component_width}, ...
-      mfilename, 'bin_pt');
-    float_en = 'off';
-    float_type_sel = 'single';
-    exp_width = 8;
-    frac_width = 24;
-  end
-  validateattributes(latency, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
-    mfilename, 'csp_latency');
-  switch overflow
-    case 'Wrap', of = '0';
-    case 'Saturate', of = '1';
-    case 'Flag as error', of = '2';
-    otherwise, error('Invalid conjugator overflow mode');
-  end
   div_size = mat2str(repmat(component_width, 1, 2*n_inputs));
   begin_bus_redraw(blk, varargin{:});
 

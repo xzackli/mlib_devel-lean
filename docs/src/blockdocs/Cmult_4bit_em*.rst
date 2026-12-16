@@ -63,5 +63,5 @@ Description
 -------------
 Perform a conjugating complex multiplication (*a* + *bi*)(\ *c* − *di*)
 = (*ac* + *bd*) + (*bc* − *ad*)\ *i*. Implements the logic in dedicated
-multipliers. Each 4 bit real multiplier is implemented as a lookup table
-with 4b+4b=8b of address.
+multipliers. Each of the four embedded real multiplier primitives computes
+the product of two 4-bit operands.

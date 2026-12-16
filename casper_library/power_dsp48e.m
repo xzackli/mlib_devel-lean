@@ -1,4 +1,9 @@
 function power_dsp48e(bitwidth)
+bitwidth = mask_integer(bitwidth, 'bitwidth', 'positive');
+
+if bitwidth > 18
+    error('casper:PowerDsp48eBitWidth', 'DSP48E power requires components of at most 18 bits.');
+end
 
 %% inports
 c = xInport('c');

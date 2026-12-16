@@ -25,7 +25,7 @@ Complex 4-bit Multiplier, Embedded Multipliers
 
 Summary 
 ---------
-Perform a complex multiplication (*a* + *bi*)(\ *c* − *di*) = (*ac* −
+Perform a complex multiplication (*a* + *bi*)(\ *c* + *di*) = (*ac* −
 *bd*) + (*ad* + *bc*)\ *i*. Implements the logic in embedded
 multipliers.
 
@@ -61,7 +61,7 @@ Ports
 
 Description 
 -------------
-Perform a complex multiplication (*a* + *bi*)(\ *c* − *di*) = (*ac* −
+Perform a complex multiplication (*a* + *bi*)(\ *c* + *di*) = (*ac* −
 *bd*) + (*ad* + *bc*)\ *i*. Implements the logic in embedded
-multipliers. Each 4 bit real multiplier is implemented as a lookup table
-with 4b+4b=8b of address.
+multipliers. Each of the four embedded real multiplier primitives computes
+the product of two 4-bit operands.

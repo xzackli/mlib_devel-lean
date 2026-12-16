@@ -48,18 +48,8 @@ defaults = { ...
   'quantization', 'Truncate', ...
   'overflow', 'Wrap', ...
   'cast_latency', 0, ...
+  'draw_version', 2, ...
 };
-
-% Skip init script if mask state has not changed.
-if same_state(blk, 'defaults', defaults, varargin{:}),
-  return
-end
-
-% Verify that this is the right mask for the block.
-check_mask_type(blk, 'caddsub_dsp48e');
-
-% Disable link if state changes from default.
-munge_block(blk, varargin{:});
 
 % Retrieve input fields.
 mode = get_var('mode', 'defaults', defaults, varargin{:});
@@ -68,13 +58,16 @@ bin_pt_a = get_var('bin_pt_a', 'defaults', defaults, varargin{:});
 n_bits_b = get_var('n_bits_b', 'defaults', defaults, varargin{:});
 bin_pt_b = get_var('bin_pt_b', 'defaults', defaults, varargin{:});
 full_precision = get_var('full_precision', 'defaults', defaults, varargin{:});
-n_bits_c = get_var('n_bits_c', 'defaults', defaults, varargin{:});
-bin_pt_c = get_var('bin_pt_c', 'defaults', defaults, varargin{:});
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
 overflow = get_var('overflow', 'defaults', defaults, varargin{:});
 cast_latency = get_var('cast_latency', 'defaults', defaults, varargin{:});
 
 % Validate input fields.
+n_bits_a = mask_integer(n_bits_a, 'n_bits_a');
+n_bits_b = mask_integer(n_bits_b, 'n_bits_b');
+bin_pt_a = mask_integer(bin_pt_a, 'bin_pt_a');
+bin_pt_b = mask_integer(bin_pt_b, 'bin_pt_b');
+cast_latency = mask_integer(cast_latency, 'cast_latency', 'nonnegative');
 
 if (n_bits_a < 1),
   errordlg([blk, ': Input ''a'' bit width must be greater than 0.']);
@@ -87,12 +80,12 @@ if (n_bits_b < 1),
 end
 
 if (bin_pt_a < 0),
-  errordlg([blk, ': Input ''a'' binary point must be greater than 0.']);
+  errordlg([blk, ': Input ''a'' binary point must be nonnegative.']);
   return
 end
 
 if (bin_pt_b < 0),
-  errordlg([blk, ': Input ''b'' binary point must be greater than 0.']);
+  errordlg([blk, ': Input ''b'' binary point must be nonnegative.']);
   return
 end
 
@@ -110,14 +103,17 @@ end
 
 max_non_frac = max(n_bits_a - bin_pt_a, n_bits_b - bin_pt_b);
 max_bin_pt = max(bin_pt_a, bin_pt_b);
-bin_pt_tmp = 24 - (max_non_frac + 2);
 
 if strcmp(full_precision, 'on'),
   n_bits_out = max_non_frac + max_bin_pt + 1;
   bin_pt_out = max_bin_pt;
+  bin_pt_tmp = 24 - (max_non_frac + 1);
 else,
-  n_bits_out = n_bits_c;
-  bin_pt_out = bin_pt_c;
+  n_bits_out = get_var('n_bits_c', 'defaults', defaults, varargin{:});
+  bin_pt_out = get_var('bin_pt_c', 'defaults', defaults, varargin{:});
+  n_bits_out = mask_integer(n_bits_out, 'n_bits_c', 'positive');
+  bin_pt_out = mask_integer(bin_pt_out, 'bin_pt_c', 'nonnegative', '<=', n_bits_out);
+  bin_pt_tmp = 24 - (max_non_frac + 2);
 end
 
 % Validate derived values.
@@ -128,8 +124,30 @@ if (n_bits_out > 24),
   return
 end
 
-% Update sub-block parameters.
+quantization = validatestring(quantization, ...
+  {'Truncate', 'Round  (unbiased: +/- Inf)', 'Round  (unbiased: Even Values)'}, mfilename, 'quantization');
+overflow = validatestring(overflow, {'Wrap', 'Saturate', 'Flag as error'}, mfilename, 'overflow');
+if strcmp(mode, 'Addition'),
+  alumode = '0';
+elseif strcmp(mode, 'Subtraction'),
+  alumode = '3';
+else,
+  errordlg([blk, ': Invalid add/sub mode.']);
+  return
+end
 
+if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+check_mask_type(blk, 'caddsub_dsp48e');
+munge_block(blk, varargin{:});
+
+% Preserve the mask parameter snapshot, but force a retry if a child fails.
+ud = get_param(blk, 'UserData');
+if isstruct(ud) && isfield(ud, 'state')
+  ud.state = [];
+  set_param(blk, 'UserData', ud);
+end
+
+% Update sub-block parameters.
 set_param([blk, '/realign_a_re'], ...
   'bin_pt', num2str(bin_pt_tmp));
 set_param([blk, '/realign_a_im'], ...
@@ -139,14 +157,7 @@ set_param([blk, '/realign_b_re'], ...
 set_param([blk, '/realign_b_im'], ...
   'bin_pt', num2str(bin_pt_tmp));
 
-if strcmp(mode, 'Addition'),
-  set_param([blk, '/alumode'], 'const', '0');
-elseif strcmp(mode, 'Subtraction'),
-  set_param([blk, '/alumode'], 'const', '3');
-else,
-  errordlg([blk, ': Invalid add/sub mode.']);
-  return
-end
+set_param([blk, '/alumode'], 'const', alumode);
 
 set_param([blk, '/reinterp_c_re'], ...
   'bin_pt', num2str(bin_pt_tmp));

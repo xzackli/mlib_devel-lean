@@ -41,7 +41,7 @@ function cmult_init(blk, varargin)
 %            2 = 'Saturate'
 % mult_latency = Latency to use for the underlying real multipliers.
 % add_latency = Latency to use for the underlying real adders.
-% conjugated = Whether or not to conjugate the 'a' input.
+% conjugated = Whether to conjugate the 'b' input.
 
   % Set default vararg values.
   % reg_retiming is not an actual parameter of this block, but it is included
@@ -65,28 +65,16 @@ function cmult_init(blk, varargin)
     'conv_latency', 1, ...
     'in_latency', 0, ...
     'pipeline_cmult_en', 'off', ...
-    'pipeline_latency', 2 ...    
+    'pipeline_latency', 2, ...
     'conjugated', 'off', ...
     'async', 'off', ...
     'pipelined_enable', 'on', ...
     'multiplier_implementation', 'behavioral HDL', ...
     'reg_retiming', 'on', ...
+    'draw_version', 4, ...
   };
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-
-  munge_block(blk,varargin);
-    
-  n_bits_a                  = get_var('n_bits_a','defaults',defaults,varargin{:});
-  n_bits_b                  = get_var('n_bits_b','defaults',defaults,varargin{:});
-  n_bits_ab                 = get_var('n_bits_ab','defaults',defaults,varargin{:});
-  bin_pt_a                  = get_var('bin_pt_a','defaults',defaults,varargin{:});
-  bin_pt_b                  = get_var('bin_pt_b','defaults',defaults,varargin{:});
-  bin_pt_ab                 = get_var('bin_pt_ab','defaults',defaults,varargin{:});
   floating_point            = get_var('floating_point', 'defaults', defaults, varargin{:});
-  float_type                = get_var('float_type', 'defaults', defaults, varargin{:});
-  exp_width                 = get_var('exp_width', 'defaults', defaults, varargin{:});
-  frac_width                = get_var('frac_width', 'defaults', defaults, varargin{:});   
   quantization              = get_var('quantization','defaults',defaults,varargin{:});
   overflow                  = get_var('overflow','defaults',defaults,varargin{:});
   mult_latency              = get_var('mult_latency','defaults',defaults,varargin{:});
@@ -100,69 +88,105 @@ function cmult_init(blk, varargin)
   pipelined_enable          = get_var('pipelined_enable','defaults',defaults,varargin{:});
   multiplier_implementation = get_var('multiplier_implementation','defaults',defaults,varargin{:});
 
-  delete_lines(blk);
-  
-  % sanity check for old block that has not been updated for floating point
-  if (strcmp(floating_point, 'on')|floating_point == 1)
-    floating_point = 1;
-  else
-    floating_point = 0;
-  end
-  
-  if (strcmp(pipeline_cmult_en, 'on'))|(pipeline_cmult_en == 1)
-    pipeline_cmult_en = 'on';
-  else
-    pipeline_cmult_en = 'off';
-  end
-  
+  % Saved masks can supply evaluated checkbox/radio values or literal strings.
+  floating_point = strcmp(floating_point, 'on') || strcmp(floating_point, '1') || ...
+      isequal(floating_point, 1) || isequal(floating_point, true);
+  pipeline_cmult_en = strcmp(pipeline_cmult_en, 'on') || strcmp(pipeline_cmult_en, '1') || ...
+      isequal(pipeline_cmult_en, 1) || isequal(pipeline_cmult_en, true);
+
+  empty_template = false;
   if floating_point
-      preci_type = 'Full';
-        
-      switch float_type
-          case 1
-              % Set frac width and exp width for single precision
-              frac_width = 24;
-              exp_width = 8;
-              n_bits_a = repmat((frac_width + exp_width), 1, length(n_bits_a));
-              bin_pt_a = 0;
-              type_a = 0;
-              n_bits_b = repmat((frac_width + exp_width), 1, length(n_bits_b));
-              bin_pt_b = 0;
-              type_b = 0;
-              n_bits_ab = repmat((frac_width + exp_width), 1, length(n_bits_ab));
-              bin_pt_out = 0;
-              type_out = 0;
-          case 2
-              n_bits_a = repmat((frac_width + exp_width), 1, length(n_bits_a));
-              bin_pt_a = 0;
-              type_a = 0;
-              n_bits_b = repmat((frac_width + exp_width), 1, length(n_bits_b));
-              bin_pt_b = 0;
-              type_b = 0;
-              n_bits_ab = repmat((frac_width + exp_width), 1, length(n_bits_ab));
-              bin_pt_out = 0;
-              type_out = 0;
-      end
-
+    float_type = get_var('float_type', 'defaults', defaults, varargin{:});
+    if isequal(float_type, 2) || strcmp(float_type, 'custom')
+      exp_width = get_var('exp_width', 'defaults', defaults, varargin{:});
+      frac_width = get_var('frac_width', 'defaults', defaults, varargin{:});
+      exp_width = mask_integer(exp_width, 'exp_width', 'positive');
+      frac_width = mask_integer(frac_width, 'frac_width', 'positive');
+    else
+      exp_width = 8;
+      frac_width = 24;
+    end
+    component_width = exp_width + frac_width;
+    n_bits_a = component_width;
+    n_bits_b = component_width;
+    n_bits_ab = component_width;
+    bin_pt_a = 0;
+    bin_pt_b = 0;
   else
-        preci_type = 'User defined';
+    % Either zero width selects the template, even if the other edit is empty.
+    n_bits_a = get_var('n_bits_a', 'defaults', defaults, varargin{:});
+    n_bits_b = get_var('n_bits_b', 'defaults', defaults, varargin{:});
+    empty_template = ((isnumeric(n_bits_a) || islogical(n_bits_a)) && isequal(n_bits_a, 0)) || ...
+                     ((isnumeric(n_bits_b) || islogical(n_bits_b)) && isequal(n_bits_b, 0));
+    if ~empty_template
+      n_bits_ab = get_var('n_bits_ab', 'defaults', defaults, varargin{:});
+      bin_pt_a = get_var('bin_pt_a', 'defaults', defaults, varargin{:});
+      bin_pt_b = get_var('bin_pt_b', 'defaults', defaults, varargin{:});
+      bin_pt_ab = get_var('bin_pt_ab', 'defaults', defaults, varargin{:});
+      n_bits_a = mask_integer(n_bits_a, 'n_bits_a', 'positive');
+      n_bits_b = mask_integer(n_bits_b, 'n_bits_b', 'positive');
+      n_bits_ab = mask_integer(n_bits_ab, 'n_bits_ab', 'positive');
+      bin_pt_a = mask_integer(bin_pt_a, 'bin_pt_a', 'nonnegative', '<=', n_bits_a);
+      bin_pt_b = mask_integer(bin_pt_b, 'bin_pt_b', 'nonnegative', '<=', n_bits_b);
+      bin_pt_ab = mask_integer(bin_pt_ab, 'bin_pt_ab', 'nonnegative', '<=', n_bits_ab);
+      sum_width = n_bits_a + n_bits_b + 1;
+      sum_bin_pt = bin_pt_a + bin_pt_b;
+    end
+  end
 
-        if n_bits_a == 0 || n_bits_b == 0
-            clean_blocks(blk);
-            set_param(blk,'AttributesFormatString','');
-            save_state(blk, 'defaults', defaults, varargin{:});
-            return;
-        end
+  if ~empty_template
+    pipelined_valid = strcmp(async, 'on') && strcmp(pipelined_enable, 'on');
+    common_ce = strcmp(async, 'on') && ~pipelined_valid;
+    mult_latency = mask_integer(mult_latency, 'mult_latency', 'nonnegative');
+    add_latency = mask_integer(add_latency, 'add_latency', 'nonnegative');
 
-          if (n_bits_a < bin_pt_a)
-              errordlg('Number of bits for a input must be greater than binary point position.'); return; end
-          if (n_bits_b < bin_pt_b)
-              errordlg('Number of bits for b input must be greater than binary point position.'); return; end
-          if (n_bits_ab < bin_pt_ab)
-              errordlg('Number of bits for ab input must be greater than binary point position.'); return; end
-  end  
-  
-  
+    arithmetic_en = 'off';
+    input_latency = 0;
+    if common_ce
+      arithmetic_en = 'on';
+    else
+      input_latency = mask_integer(in_latency, 'in_latency', 'nonnegative');
+    end
+
+    product_latency = 0;
+    if pipeline_cmult_en && strcmp(multiplier_implementation, 'embedded multiplier core')
+      product_latency = mask_integer(pipeline_latency, 'pipeline_latency', 'nonnegative');
+    end
+
+    output_conversion_latency = 0;
+    if ~floating_point
+      output_conversion_latency = mask_integer(conv_latency, 'conv_latency', 'nonnegative');
+    end
+    product_valid_latency = input_latency + mult_latency + product_latency;
+    total_latency = product_valid_latency + add_latency + output_conversion_latency;
+  end
+
+  % The drawing hash can match even when an edit is a cell or fractional.
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+
+  % Detach now, and leave the mask active until the requested drawing is ready.
+  munge_action = get_var('munge', varargin{:});
+  apply_munge = any(strcmp(munge_action, {'dumbdown', 'unmask'}));
+  munge_block(blk);
+
+  % A failed redraw must not leave a cache hit for the old drawing.
+  ud = get_param(blk, 'UserData');
+  if isstruct(ud) && isfield(ud, 'state')
+    ud.state = [];
+    set_param(blk, 'UserData', ud);
+  end
+  delete_lines(blk);
+
+  if empty_template
+    clean_blocks(blk);
+    set_param(blk, 'AttributesFormatString', '');
+    if apply_munge
+      munge_block(blk, 'munge', munge_action);
+    end
+    save_state(blk, 'defaults', defaults, varargin{:});
+    return
+  end
+
   %ports
 
   reuse_block(blk, 'a', 'built-in/Inport', 'Port', '1', 'Position', [5 148 35 162]);
@@ -170,22 +194,14 @@ function cmult_init(blk, varargin)
  
   if strcmp(async, 'on')
     reuse_block(blk, 'en', 'built-in/Inport', 'Port', '3', 'Position', [5 478 35 492]);
-  end 
+    reuse_block(blk, 'en_bool', 'xbsIndex_r4/Slice', ...
+      'boolean_output', 'on', 'nbits', '1', 'mode', 'Lower Bit Location + Width', ...
+      'base0', 'LSB of Input', 'bit0', '0', 'Position', [90 475 125 495]);
+    add_line(blk, 'en/1', 'en_bool/1');
+  end
  
   %replication layer
  
-  if strcmp(async, 'off') || strcmp(pipelined_enable, 'on'), latency = in_latency;
-  else, latency = 0;
-  end
- 
-  %csp_latency_present = true;
-  %try
-  %    get_param(blk,'csp_latency');
-  %catch ME
-  %    csp_latency_present = false;
-  %end
-  
-  
   try
       get_param([blk,'/a_replicate'],'csp_latency');
   catch ME
@@ -197,7 +213,7 @@ function cmult_init(blk, varargin)
   end
   
   reuse_block(blk, 'a_replicate', 'casper_library_bus/bus_replicate', ...
-      'replication', '2', 'csp_latency', num2str(latency), 'misc', 'off', ...
+      'replication', '2', 'csp_latency', num2str(input_latency), 'misc', 'off', ...
       'Position', [90 143 125 167]);
   add_line(blk, 'a/1', 'a_replicate/1'); 
   
@@ -212,25 +228,11 @@ function cmult_init(blk, varargin)
   end
 
   reuse_block(blk, 'b_replicate', 'casper_library_bus/bus_replicate', ...
-      'replication', '2', 'csp_latency', num2str(latency), 'misc', 'off', ...
+      'replication', '2', 'csp_latency', num2str(input_latency), 'misc', 'off', ...
       'Position', [90 328 125 352]);
   add_line(blk, 'b/1', 'b_replicate/1'); 
 
       
-  if strcmp(async, 'on')
-    reuse_block(blk, 'en_replicate0', 'casper_library_bus/bus_replicate', ...
-        'replication', '5', 'csp_latency', num2str(latency), 'misc', 'off', ...
-        'Position', [90 473 125 497]);
-    add_line(blk, 'en/1', 'en_replicate0/1'); 
-
-    reuse_block(blk, 'en_expand0', 'casper_library_flow_control/bus_expand', ...
-        'mode', 'divisions of equal size', 'outputNum', '5', ...
-        'outputWidth', mat2str(ones(1, 5)), 'outputBinaryPt', mat2str(zeros(1, 5)), ...
-        'outputArithmeticType', mat2str(2*ones(1, 5)), ...
-        'Position', [180 436 230 534]);
-    add_line(blk, 'en_replicate0/1', 'en_expand0/1'); 
-  end 
-
   %bus_expand layer
   
   reuse_block(blk, 'a_expand', 'casper_library_flow_control/bus_expand', ...
@@ -287,7 +289,7 @@ function cmult_init(blk, varargin)
 
       reuse_block(blk, 'rere', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 102 340 153]);
       add_line(blk, 'reintp_aexp1/1', 'rere/1');
       add_line(blk, 'reintp_bexp1/1', 'rere/2');
@@ -313,7 +315,7 @@ function cmult_init(blk, varargin)
       
       reuse_block(blk, 'imim', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 172 340 223]);
       add_line(blk, 'reintp_aexp2/1', 'imim/1');
       add_line(blk, 'reintp_bexp2/1', 'imim/2');
@@ -357,7 +359,7 @@ function cmult_init(blk, varargin)
       
       reuse_block(blk, 'imre', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 267 340 318]);
         %add_line(blk, 'reintp_aexp3/1', 'reim/1');
        add_line(blk, 'reintp_aexp4/1', 'imre/1');      
@@ -367,7 +369,7 @@ function cmult_init(blk, varargin)
 
       reuse_block(blk, 'reim', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 337 340 388]);
       %add_line(blk, 'reintp_aexp4/1', 'imre/1');
       add_line(blk, 'reintp_aexp3/1', 'reim/1');
@@ -376,136 +378,76 @@ function cmult_init(blk, varargin)
   else
       reuse_block(blk, 'rere', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 102 340 153]);
       add_line(blk, 'a_expand/1', 'rere/1');
       add_line(blk, 'b_expand/1', 'rere/2');
 
       reuse_block(blk, 'imim', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 172 340 223]);
       add_line(blk, 'a_expand/2', 'imim/1');
       add_line(blk, 'b_expand/2', 'imim/2');
 
       reuse_block(blk, 'imre', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 267 340 318]);
       add_line(blk, 'a_expand/4', 'imre/1');
       add_line(blk, 'b_expand/3', 'imre/2');
 
       reuse_block(blk, 'reim', 'xbsIndex_r4/Mult', ...
         'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
-        'en', async, 'latency', num2str(mult_latency), 'precision', 'Full', ...
+        'en', arithmetic_en, 'latency', num2str(mult_latency), 'precision', 'Full', ...
         'Position', [290 337 340 388]);
       add_line(blk, 'a_expand/3', 'reim/1');
       add_line(blk, 'b_expand/4', 'reim/2');    
   end
 
-  if strcmp(async, 'on')
-    add_line(blk, 'en_expand0/1', 'rere/3');
-    add_line(blk, 'en_expand0/2', 'imim/3');
-    add_line(blk, 'en_expand0/3', 'imre/3');
-    add_line(blk, 'en_expand0/4', 'reim/3');
-
-    if strcmp(pipelined_enable, 'on'), latency = mult_latency;
-    else, latency = 0;
+  products = {'rere', 'imim', 'imre', 'reim'};
+  product_sources = strcat(products, '/1');
+  for k = 1:numel(products)
+    if common_ce
+      add_line(blk, 'en_bool/1', [products{k}, '/3']);
     end
-
-    reuse_block(blk, 'en_replicate1', 'casper_library_bus/bus_replicate', ...
-        'replication', '3', 'csp_latency', num2str(latency), 'misc', 'off', ...
-        'Position', [295 523 330 547]);
-    add_line(blk, 'en_expand0/5', 'en_replicate1/1');
-
-    reuse_block(blk, 'en_expand1', 'casper_library_flow_control/bus_expand', ...
-        'mode', 'divisions of equal size', 'outputNum', '3', ...
-        'outputWidth', mat2str(ones(1, 3)), 'outputBinaryPt', mat2str(zeros(1, 3)), ...
-        'outputArithmeticType', mat2str(2*ones(1, 3)), ...
-        'Position', [355 499 405 571]);
-    add_line(blk, 'en_replicate1/1', 'en_expand1/1'); 
+    if product_latency > 0
+      pipeline = ['pipeline', num2str(k - 1)];
+      y = 115 + 77 * (k - 1);
+      position = [365 y 415 y+20];
+      if common_ce
+        reuse_block(blk, pipeline, 'xbsIndex_r4/Delay', ...
+          'ShowName', 'off', 'Position', position, 'reg_retiming', 'off', ...
+          'en', 'on', 'latency', num2str(product_latency));
+        add_line(blk, 'en_bool/1', [pipeline, '/2']);
+      else
+        reuse_block(blk, pipeline, 'casper_library_delays/pipeline', ...
+          'ShowName', 'off', 'Position', position, ...
+          'csp_latency', num2str(product_latency));
+      end
+      add_line(blk, product_sources{k}, [pipeline, '/1']);
+      product_sources{k} = [pipeline, '/1'];
+    end
   end
 
-  if strcmp(use_embedded,'on')
-      
-    %Pipeline between mult and add/sub if enabled
-    if strcmp(pipeline_cmult_en,'on')
-        reuse_block(blk, 'pipeline0', 'casper_library_delays/pipeline', ...
-        'Position', [95 115 145 135], ...
-        'ShowName', 'off', ...
-        'csp_latency', num2str(pipeline_latency));
-        add_line(blk, 'rere/1', 'pipeline0/1');
+  reuse_block(blk, 'addsub_re', 'xbsIndex_r4/AddSub', ...
+    'en', arithmetic_en, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...
+    'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
+    'Position', [445 94 495 236]);
+  add_line(blk, product_sources{1}, 'addsub_re/1');
+  add_line(blk, product_sources{2}, 'addsub_re/2');
 
-        reuse_block(blk, 'pipeline1', 'casper_library_delays/pipeline', ...
-        'Position', [95 115 145 135], ...
-        'ShowName', 'off', ...
-        'csp_latency', num2str(pipeline_latency));
-        add_line(blk, 'imim/1', 'pipeline1/1');
+  reuse_block(blk, 'addsub_im', 'xbsIndex_r4/AddSub', ...
+    'en', arithmetic_en, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...
+    'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
+    'Position', [445 259 495 401]);
+  add_line(blk, product_sources{3}, 'addsub_im/1');
+  add_line(blk, product_sources{4}, 'addsub_im/2');
 
-        reuse_block(blk, 'pipeline2', 'casper_library_delays/pipeline', ...
-        'Position', [95 115 145 135], ...
-        'ShowName', 'off', ...
-        'csp_latency', num2str(pipeline_latency));
-        add_line(blk, 'imre/1', 'pipeline2/1');    
-
-        reuse_block(blk, 'pipeline3', 'casper_library_delays/pipeline', ...
-        'Position', [95 115 145 135], ...
-        'ShowName', 'off', ...
-        'csp_latency', num2str(pipeline_latency));
-        add_line(blk, 'reim/1', 'pipeline3/1');  
-        
-        %add/subs
-        reuse_block(blk, 'addsub_re', 'xbsIndex_r4/AddSub', ...
-          'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...%'hw_selection','DSP48',...
-          'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-          'Position', [445 94 495 236]);
-        add_line(blk, 'pipeline0/1', 'addsub_re/1');
-        add_line(blk, 'pipeline1/1', 'addsub_re/2');
-
-        reuse_block(blk, 'addsub_im', 'xbsIndex_r4/AddSub', ...
-          'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...%'hw_selection','DSP48',...
-          'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-          'Position', [445 259 495 401]);
-        add_line(blk, 'pipeline2/1', 'addsub_im/1');
-        add_line(blk, 'pipeline3/1', 'addsub_im/2');           
-        
-        
-    else
-      %add/subs
-      reuse_block(blk, 'addsub_re', 'xbsIndex_r4/AddSub', ...
-        'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...%'hw_selection','DSP48',...
-        'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-        'Position', [445 94 495 236]);
-      add_line(blk, 'rere/1', 'addsub_re/1');
-      add_line(blk, 'imim/1', 'addsub_re/2');
-
-      reuse_block(blk, 'addsub_im', 'xbsIndex_r4/AddSub', ...
-        'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...%'hw_selection','DSP48',...
-        'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-        'Position', [445 259 495 401]);
-      add_line(blk, 'imre/1', 'addsub_im/1');
-      add_line(blk, 'reim/1', 'addsub_im/2');          
-        
-    end
-   
-     
-  else
-      %add/subs
-      reuse_block(blk, 'addsub_re', 'xbsIndex_r4/AddSub', ...
-        'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...
-        'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-        'Position', [445 94 495 236]);
-      add_line(blk, 'rere/1', 'addsub_re/1');
-      add_line(blk, 'imim/1', 'addsub_re/2');
-
-      reuse_block(blk, 'addsub_im', 'xbsIndex_r4/AddSub', ...
-        'en', async, 'use_behavioral_HDL', 'on', 'pipelined', 'on', ...
-        'latency', num2str(add_latency), 'use_rpm', 'on', 'precision', 'Full', ...
-        'Position', [445 259 495 401]);
-      add_line(blk, 'imre/1', 'addsub_im/1');
-      add_line(blk, 'reim/1', 'addsub_im/2');      
+  if common_ce
+    add_line(blk, 'en_bool/1', 'addsub_re/3');
+    add_line(blk, 'en_bool/1', 'addsub_im/3');
   end
-
 
   % Set conjugation mode.
   if strcmp(conjugated, 'on')
@@ -516,39 +458,23 @@ function cmult_init(blk, varargin)
     set_param([blk, '/addsub_im'], 'mode', 'Addition');
   end
   
-  if strcmp(async, 'on')
-    add_line(blk, 'en_expand1/1', 'addsub_re/3');
-    add_line(blk, 'en_expand1/2', 'addsub_im/3');
-
-    if strcmp(pipelined_enable, 'on')
-      latency = add_latency;
-      replication = 3;
-    else
-      latency = 0;
-      replication = 2;
-    end
-
-    if floating_point
-        reuse_block(blk, 'den', 'xbsIndex_r4/Delay', ...
-           'csp_latency', num2str(latency), 'reg_retiming', 'on', ...
-           'Position', [600 574 635 596]);
-        add_line(blk, 'en_expand1/3', 'den/1');
-    else
-        reuse_block(blk, 'en_replicate2', 'casper_library_bus/bus_replicate', ...
-            'replication', '3', 'csp_latency', num2str(latency), 'misc', 'off', ...
-            'Position', [450 548 485 572]);
-        add_line(blk, 'en_expand1/3', 'en_replicate2/1');
-
-        reuse_block(blk, 'en_expand2', 'casper_library_flow_control/bus_expand', ...
-            'mode', 'divisions of equal size', 'outputNum', num2str(replication), ...
-            'outputWidth', mat2str(ones(1, replication)), 'outputBinaryPt', mat2str(zeros(1, replication)), ...
-            'outputArithmeticType', mat2str(2*ones(1, replication)), ...
-            'Position', [515 524 565 596]);
-        add_line(blk, 'en_replicate2/1', 'en_expand2/1');         
-    end
-
+  % In pipelined-valid mode the arithmetic advances every clock.
+  valid_source = 'en_bool/1';
+  if pipelined_valid && product_valid_latency > 0
+    reuse_block(blk, 'valid_products', 'xbsIndex_r4/Delay', ...
+      'en', 'off', 'latency', num2str(product_valid_latency), 'reg_retiming', 'on', ...
+      'Position', [365 475 415 495]);
+    add_line(blk, valid_source, 'valid_products/1');
+    valid_source = 'valid_products/1';
   end
- 
+  if pipelined_valid && add_latency > 0
+    reuse_block(blk, 'valid_sum', 'xbsIndex_r4/Delay', ...
+      'en', 'off', 'latency', num2str(add_latency), 'reg_retiming', 'on', ...
+      'Position', [465 475 515 495]);
+    add_line(blk, valid_source, 'valid_sum/1');
+    valid_source = 'valid_sum/1';
+  end
+
 %code below taken from original cmult_init script but unsure of what is supposed to happen 
 %  % If overflow mode is "wrap", do the wrap for free in the multipliers
 %  % and post-multiply adders to save bits.
@@ -601,33 +527,51 @@ function cmult_init(blk, varargin)
       add_line(blk,'reintp_b/1','ri_to_c/2');
       
   else
+      sums = {'addsub_re/1', 'addsub_im/1'};
+      if pipelined_valid && strcmp(overflow, 'Flag as error')
+        % A discarded sum must not trigger a conversion overflow.
+        reuse_block(blk, 'invalid_sum', 'xbsIndex_r4/Constant', ...
+          'arith_type', 'Signed (2''s comp)', 'const', '0', ...
+          'n_bits', num2str(sum_width), ...
+          'bin_pt', num2str(sum_bin_pt), 'Position', [455 435 495 455]);
+        for k = 1:numel(sums)
+          mux = ['valid_mux', num2str(k)];
+          y = 152 + 165 * (k - 1);
+          reuse_block(blk, mux, 'xbsIndex_r4/Mux', ...
+            'inputs', '2', 'en', 'off', 'latency', '0', 'precision', 'Full', ...
+            'Position', [530 y 565 y+35]);
+          add_line(blk, valid_source, [mux, '/1']);
+          add_line(blk, 'invalid_sum/1', [mux, '/2']);
+          add_line(blk, sums{k}, [mux, '/3']);
+          sums{k} = [mux, '/1'];
+        end
+      end
+
       %convert
       reuse_block(blk, 'convert_re', 'xbsIndex_r4/Convert', ...
-        'en', async, 'n_bits', num2str(n_bits_ab), 'bin_pt', num2str(bin_pt_ab), ...
+        'en', arithmetic_en, 'n_bits', num2str(n_bits_ab), 'bin_pt', num2str(bin_pt_ab), ...
         'quantization', quantization, 'overflow', overflow, 'pipeline', 'on', ...
-        'latency', num2str(conv_latency), 'Position', [595 152 640 183]);
-      add_line(blk, 'addsub_re/1', 'convert_re/1');
+        'latency', num2str(output_conversion_latency), 'Position', [595 152 640 183]);
+      add_line(blk, sums{1}, 'convert_re/1');
 
       reuse_block(blk, 'convert_im', 'xbsIndex_r4/Convert', ...
-        'en', async, 'n_bits', num2str(n_bits_ab), 'bin_pt', num2str(bin_pt_ab), ...
+        'en', arithmetic_en, 'n_bits', num2str(n_bits_ab), 'bin_pt', num2str(bin_pt_ab), ...
         'quantization', quantization, 'overflow', overflow, 'pipeline', 'on', ...
-         'latency', num2str(conv_latency), 'Position', [595 317 640 348]);
-      add_line(blk,'addsub_im/1','convert_im/1');     
+         'latency', num2str(output_conversion_latency), 'Position', [595 317 640 348]);
+      add_line(blk, sums{2}, 'convert_im/1');
       
       
-      if strcmp(async, 'on')
-        add_line(blk, 'en_expand2/1', 'convert_re/2');
-        add_line(blk, 'en_expand2/2', 'convert_im/2');
+      if common_ce
+        add_line(blk, 'en_bool/1', 'convert_re/2');
+        add_line(blk, 'en_bool/1', 'convert_im/2');
+      end
 
-        if strcmp(pipelined_enable, 'on')
-          reuse_block(blk, 'den', 'xbsIndex_r4/Delay', ...
-            'latency', num2str(latency), 'reg_retiming', 'on', ...
-            'Position', [600 574 635 596]);
-          add_line(blk, 'en_expand2/3', 'den/1');
-          latency = conv_latency;
-        else
-          latency = mult_latency + add_latency + conv_latency;
-        end
+      if pipelined_valid && output_conversion_latency > 0
+        reuse_block(blk, 'den', 'xbsIndex_r4/Delay', ...
+          'en', 'off', 'latency', num2str(output_conversion_latency), 'reg_retiming', 'on', ...
+          'Position', [600 475 635 495]);
+        add_line(blk, valid_source, 'den/1');
+        valid_source = 'den/1';
       end
 
       % output ports
@@ -644,20 +588,31 @@ function cmult_init(blk, varargin)
           'Position', [745 243 775 257]);
   add_line(blk,'ri_to_c/1','ab/1');
 
-  if strcmp(async, 'on') && strcmp(pipelined_enable, 'on')
+  if pipelined_valid
     reuse_block(blk, 'dvalid', 'built-in/Outport', ...
       'Port', '2', ...
       'Position', [745 438 775 452]);
-    add_line(blk, 'den/1', 'dvalid/1');
+    add_line(blk, valid_source, 'dvalid/1');
   end
 
   clean_blocks(blk);
 
   % Set attribute format string (block annotation)
-  annotation=sprintf('%d_%d * %d_%d ==> %d_%d\n%s, %s\nLatency=%d', ...
-    n_bits_a,bin_pt_a,n_bits_b,bin_pt_b,n_bits_ab,bin_pt_ab,quantization,overflow,latency);
+  latency_unit = '';
+  if common_ce
+    latency_unit = ' enabled clocks';
+  end
+  if floating_point
+    annotation = sprintf('%d-bit float (%d exponent, %d fraction)\nLatency=%d%s', ...
+      n_bits_ab, exp_width, frac_width, total_latency, latency_unit);
+  else
+    annotation = sprintf('%d_%d * %d_%d ==> %d_%d\n%s, %s\nLatency=%d%s', ...
+      n_bits_a,bin_pt_a,n_bits_b,bin_pt_b,n_bits_ab,bin_pt_ab,quantization,overflow,total_latency,latency_unit);
+  end
   set_param(blk,'AttributesFormatString',annotation);
 
-  % Save and back-populate mask parameter values
+  if apply_munge
+    munge_block(blk, 'munge', munge_action);
+  end
   save_state(blk, 'defaults', defaults, varargin{:});
 

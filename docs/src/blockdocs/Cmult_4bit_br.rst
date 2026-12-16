@@ -25,7 +25,7 @@ Complex 4-bit Multiplier BRAM
 
 Summary 
 --------
-Perform a complex multiplication (*a* + *bi*)(\ *c* − *di*) = (*ac* −
+Perform a complex multiplication (*a* + *bi*)(\ *c* + *di*) = (*ac* −
 *bd*) + (*ad* + *bc*)\ *i*. Implements the logic in Block RAM.
 
 Mask Parameters 
@@ -55,7 +55,7 @@ Ports
 +--------+-------+-------------+---------------------------------------+
 | real   | out   | Inherited   | ac-bd                                 |
 +--------+-------+-------------+---------------------------------------+
-| imag   | out   | Inherited   | ad-bc                                 |
+| imag   | out   | Inherited   | ad+bc                                 |
 +--------+-------+-------------+---------------------------------------+
 
 Description 
