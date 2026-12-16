@@ -49,38 +49,45 @@ function pfb_fir_generic_init(blk, varargin)
     'fanout', 4, ...
     'coeffs_bram_optimization', 'Area', ... %'Speed', 'Area'
     'delays_bram_optimization', 'Area', ...%'Speed', 'Area'
+    'block_version', 2, ...
   };
   
   check_mask_type(blk, 'pfb_fir_generic');
 
-  state_args = {'defaults', defaults, 'draw_version', 4, 'drawing_version', 1, varargin{:}};
-  if same_state(blk, state_args{:}), return, end
+  TotalTaps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+  validateattributes(TotalTaps, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'TotalTaps');
+  TotalTaps = double(TotalTaps);
+  if TotalTaps ~= 0 && (TotalTaps < 4 || mod(TotalTaps, 2) ~= 0)
+    error('The generic PFB requires an even number of taps of at least four.');
+  end
+  fwidth = double(get_var('fwidth', 'defaults', defaults, varargin{:}));
+  fwidth_text = sprintf('%.17g', fwidth);
+  state_args = {'defaults', defaults, 'fwidth_text', fwidth_text, 'draw_version', 4, 'drawing_version', 1, varargin{:}};
+  WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
+  custom_window = TotalTaps > 0 && strcmp(WindowType, 'userwindow');
+  if ~custom_window && same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
   n_streams                   = double(get_var('n_streams', 'defaults', defaults, varargin{:}));
   PFBSize                     = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
-  TotalTaps                   = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
-  WindowType                  = get_var('WindowType', 'defaults', defaults, varargin{:});
   n_inputs                    = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
-  complex                     = get_var('complex', 'defaults', defaults, varargin{:});
-  BitWidthIn                  = get_var('BitWidthIn', 'defaults', defaults, varargin{:});
-  BitWidthOut                 = get_var('BitWidthOut', 'defaults', defaults, varargin{:});
-  CoeffBitWidth               = get_var('CoeffBitWidth', 'defaults', defaults, varargin{:});
+  BitWidthIn                  = double(get_var('BitWidthIn', 'defaults', defaults, varargin{:}));
+  BitWidthOut                 = double(get_var('BitWidthOut', 'defaults', defaults, varargin{:}));
+  CoeffBitWidth               = double(get_var('CoeffBitWidth', 'defaults', defaults, varargin{:}));
   complex                     = get_var('complex', 'defaults', defaults, varargin{:});
   async                       = get_var('async', 'defaults', defaults, varargin{:});
   floating_point              = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type                  = get_var('float_type', 'defaults', defaults, varargin{:});
-  exp_width                   = get_var('exp_width', 'defaults', defaults, varargin{:});
-  frac_width                  = get_var('frac_width', 'defaults', defaults, varargin{:});   
-  fixed_float_latency      = get_var('fixed_float_latency', 'defaults', defaults, varargin{:});   
-  mult_latency                = get_var('mult_latency', 'defaults', defaults, varargin{:});
-  add_latency                 = get_var('add_latency', 'defaults', defaults, varargin{:});
-  bram_latency                = get_var('bram_latency', 'defaults', defaults, varargin{:});
-  fan_latency                 = get_var('fan_latency', 'defaults', defaults, varargin{:});
-  conv_latency                = get_var('conv_latency', 'defaults', defaults, varargin{:});
+  exp_width                   = double(get_var('exp_width', 'defaults', defaults, varargin{:}));
+  frac_width                  = double(get_var('frac_width', 'defaults', defaults, varargin{:}));
+  fixed_float_latency         = double(get_var('fixed_float_latency', 'defaults', defaults, varargin{:}));
+  mult_latency                = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+  add_latency                 = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+  bram_latency                = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+  fan_latency                 = double(get_var('fan_latency', 'defaults', defaults, varargin{:}));
+  conv_latency                = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
   quantization                = get_var('quantization', 'defaults', defaults, varargin{:});
-  fwidth                      = get_var('fwidth', 'defaults', defaults, varargin{:});
-  multiplier_implementation   = get_var('multiplier_implementation', 'defaults', defaults, varargin{:});
   coeffs_bram_optimization    = get_var('coeffs_bram_optimization', 'defaults', defaults, varargin{:});
   delays_bram_optimization    = get_var('delays_bram_optimization', 'defaults', defaults, varargin{:});
 
@@ -93,20 +100,14 @@ function pfb_fir_generic_init(blk, varargin)
   delete_lines(blk);
   
   
-  % sanity check for old block that has not been updated for floating point
-  if (strcmp(floating_point, 'on'))  
-    floating_point = 1;
-  else
-    if(floating_point ~= 1)
-        floating_point = 0;
-    end
-  end
+  floating_point = strcmp(floating_point, 'on') || ...
+    ((isnumeric(floating_point) || islogical(floating_point)) && isscalar(floating_point) && floating_point == 1);
 
   % Check for floating point
   if floating_point == 1
       float_en = 'on';
       
-      if strcmp(float_type, 'custom') || isequal(float_type, 2)
+      if isequal(float_type, 2) || strcmp(float_type, 'custom')
           float_type_sel = 'custom';
 
       else
@@ -133,13 +134,6 @@ function pfb_fir_generic_init(blk, varargin)
     return;
   end
 
-  %check parameters
-  if TotalTaps < 3,
-    clog('need at least 3 taps', {'error', 'pfb_fir_generic_init_debug'});
-    error('need at least 3 taps');
-    return;
-  end
-    
   if strcmp(async, 'on') && fan_latency < 1,
     clog('fanout latency must be at least 1 for asynchonrous operation', {'error', 'pfb_fir_generic_init_debug'});
     error('fanout latency must be at least 1 for asynchonrous operation');
@@ -249,13 +243,21 @@ function pfb_fir_generic_init(blk, varargin)
 
   % block to generate basic coefficients
 
+  if custom_window
+    % Its mask arguments can be identical even when the installed function
+    % has changed. Start with a fresh generator so the ROM is evaluated too.
+    previous = getSimulinkBlockHandle([blk,'/pfb_fir_coeff_gen']);
+    if previous ~= -1
+      delete_block(previous);
+    end
+  end
   reuse_block(blk, 'pfb_fir_coeff_gen', 'casper_library_pfbs/pfb_fir_coeff_gen', ...
           'pfb_size', num2str(PFBSize), ...
           'n_taps', num2str(TotalTaps), ...
           'n_bits_coeff', num2str(CoeffBitWidth), ...
           'WindowType', WindowType, ...
           'n_inputs', num2str(n_inputs), ...
-          'fwidth', num2str(fwidth), ...
+          'fwidth', fwidth_text, ...
           'async', async, ...
           'bram_latency', num2str(bram_latency), ...
           'fan_latency', num2str(fan_latency), ...

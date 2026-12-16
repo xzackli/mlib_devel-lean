@@ -42,21 +42,21 @@
 function pfb_coeff_gen_init(blk, varargin)
 
 % declare any default values for arguments you might like.
-defaults = {};
+defaults = {'block_version', 2};
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'pfb_coeff_gen');
 munge_block(blk, varargin{:});
 
-PFBSize         = get_var('PFBSize', 'defaults', defaults, varargin{:});
-CoeffBitWidth   = get_var('CoeffBitWidth', 'defaults', defaults, varargin{:});
-TotalTaps       = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+PFBSize         = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
+CoeffBitWidth   = double(get_var('CoeffBitWidth', 'defaults', defaults, varargin{:}));
+TotalTaps       = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
 CoeffDistMem    = get_var('CoeffDistMem', 'defaults', defaults, varargin{:});
 WindowType      = get_var('WindowType', 'defaults', defaults, varargin{:});
-bram_latency    = get_var('bram_latency', 'defaults', defaults, varargin{:});
-fan_latency     = get_var('fan_latency', 'defaults', defaults, varargin{:});
-n_inputs        = get_var('n_inputs', 'defaults', defaults, varargin{:});
-nput            = get_var('nput', 'defaults', defaults, varargin{:});
-fwidth          = get_var('fwidth', 'defaults', defaults, varargin{:});
+bram_latency    = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+fan_latency     = double(get_var('fan_latency', 'defaults', defaults, varargin{:}));
+n_inputs        = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+nput            = double(get_var('nput', 'defaults', defaults, varargin{:}));
+fwidth          = double(get_var('fwidth', 'defaults', defaults, varargin{:}));
 debug_mode      = get_var('debug_mode', 'defaults', defaults, varargin{:});
 
 % Set coefficient vector
@@ -86,14 +86,25 @@ address_bits = double(PFBSize) - double(n_inputs);
 
 % Add Static Blocks
 reuse_block(blk, 'Delay', 'xbsIndex_r4/Delay', ...
-    'latency', 'bram_latency+1+fan_latency', 'Position', [65 12 110 58]);
-reuse_block(blk, 'Counter', 'xbsIndex_r4/Counter', ...
-    'cnt_type', 'Free Running', 'n_bits', tostring(address_bits), 'arith_type', 'Unsigned', ...
-    'rst', 'on', 'explicit_period', 'Explicit', 'Position', [65 75 115 125]);
+    'latency', 'double(bram_latency)+1+double(fan_latency)', 'Position', [65 12 110 58]);
+counter_args = {'cnt_type', 'Free Running', ...
+    'arith_type', 'Unsigned', 'Position', [65 75 115 125]};
+period_mode = xilinx_counter_explicit_period();
+if strcmp(period_mode, 'on')
+    reuse_block(blk, 'Counter', 'xbsIndex_r4/Counter', counter_args{:}, ...
+        'n_bits', tostring(address_bits), ...
+        'rst', 'on', 'explicit_period', 'on', 'period', '1');
+else
+    reuse_block(blk, 'Counter', 'xbsIndex_r4/Counter', counter_args{:}, ...
+        'n_bits', tostring(address_bits), ...
+        'rst', 'on', 'explicit_period', period_mode, 'period', '1');
+end
 reuse_block(blk, 'Delay1', 'xbsIndex_r4/Delay', ...
-    'latency', 'bram_latency+1+fan_latency', 'Position', [290 12 335 58]);
-reuse_block(blk, 'Concat', 'xbsIndex_r4/Concat', ...
-    'num_inputs', tostring(TotalTaps), 'Position', [360 97 415 643]);
+    'latency', 'double(bram_latency)+1+double(fan_latency)', 'Position', [290 12 335 58]);
+if TotalTaps > 1
+    reuse_block(blk, 'Concat', 'xbsIndex_r4/Concat', ...
+        'num_inputs', tostring(TotalTaps), 'Position', [360 97 415 643]);
+end
 reuse_block(blk, 'Register', 'xbsIndex_r4/Register', ...
     'Position', [435 325 480 375]);
 
@@ -102,7 +113,9 @@ add_line(blk, 'Delay1/1', 'dout/1');
 add_line(blk, 'sync/1', 'Counter/1');
 add_line(blk, 'sync/1', 'Delay/1');
 add_line(blk, 'Delay/1', 'sync_out/1');
-add_line(blk, 'Concat/1', 'Register/1');
+if TotalTaps > 1
+    add_line(blk, 'Concat/1', 'Register/1');
+end
 add_line(blk, 'Register/1', 'coeff/1');
 
 % Add Dynamic Blocks
@@ -110,7 +123,7 @@ for a=1:TotalTaps,
     tap_index = sprintf('%d', a);
     dblkname = ['fan_delay', tap_index];
     reuse_block(blk, dblkname, 'xbsIndex_r4/Delay', ...
-    'latency', 'fan_latency', 'Position', [150 65*(a-1)+74 180 65*(a-1)+126]);
+    'latency', 'double(fan_latency)', 'Position', [150 65*(a-1)+74 180 65*(a-1)+126]);
     add_line(blk, 'Counter/1', [dblkname, '/1']);
     
     if strcmp(debug_mode, 'on'),
@@ -130,16 +143,20 @@ for a=1:TotalTaps,
     reuse_block(blk, blkname, 'xbsIndex_r4/ROM', ...
         'depth', tostring(2^address_bits), 'initVector', vector_str, 'arith_type', atype, ...
         'n_bits', tostring(CoeffBitWidth), 'bin_pt', binpt, ...
-        'latency', 'bram_latency', 'use_rpm','on', 'Position', [200 65*(a-1)+74 250 65*(a-1)+126]);
+        'latency', 'double(bram_latency)', 'use_rpm','on', 'Position', [200 65*(a-1)+74 250 65*(a-1)+126]);
 
     add_line(blk, [dblkname, '/1'], [blkname, '/1']);
     reintname = ['Reinterpret', tap_index];
-    reuse_block(blk, reintname, 'xbsIndex_r4/Reinterpret', 'force_arith_type', 'On', ...
-        'force_bin_pt','On',...
+    reuse_block(blk, reintname, 'xbsIndex_r4/Reinterpret', 'force_arith_type', 'on', ...
+        'force_bin_pt', 'on',...
         'Position', [270 65*(a-1)+84 310 65*(a-1)+116]);
     set_param([blk,'/',reintname],'arith_type','Unsigned','bin_pt','0');
     add_line(blk, [blkname, '/1'], [reintname, '/1']);
-    add_line(blk, [reintname, '/1'], ['Concat/', tap_index]);
+    if TotalTaps == 1
+        add_line(blk, [reintname, '/1'], 'Register/1');
+    else
+        add_line(blk, [reintname, '/1'], ['Concat/', tap_index]);
+    end
 end
 
 % Set coefficient ROMs to use distribute memory (or not).

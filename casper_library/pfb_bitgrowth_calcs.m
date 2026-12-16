@@ -22,6 +22,14 @@
 
 function [max_gain bit_growth adder_n_bits_out adder_bin_pt_out] = pfb_bitgrowth_calcs(window_type, pfb_bits, total_taps, par_input_bits, bin_scaling, data_bitwidth, coeff_bitwidth)
 
+% Widen typed mask values before calculating filter dimensions and widths.
+pfb_bits = double(pfb_bits);
+total_taps = double(total_taps);
+par_input_bits = double(par_input_bits);
+bin_scaling = double(bin_scaling);
+data_bitwidth = double(data_bitwidth);
+coeff_bitwidth = double(coeff_bitwidth);
+
 % Compute the maximum gain through all of the 2^PFBSize sub-filters.  This is
 % used to determine how much bit growth is really needed.  The gain of each
 % filter is the sum of the absolute values of its coefficients.  The maximum of
@@ -35,7 +43,7 @@ function [max_gain bit_growth adder_n_bits_out adder_bin_pt_out] = pfb_bitgrowth
 % the sum of the squares of the coefficients (aka root-sum-squares or RSS).
 
 % Get all coefficients of the pfb_fir in one vector (by passing -1 for the tap index)
-all_coeffs = pfb_coeff_gen_calc(window_type, pfb_bits, total_taps, -1, par_input_bits, 0, bin_scaling, 0, false);
+all_coeffs = pfb_coeff_gen_calc(pfb_bits, total_taps, window_type, par_input_bits, 0, bin_scaling, -1, false);
 % Rearrange into matrix with 2^PFBSize rows and TotalTaps columns.
 % Each row contains coefficients for one sub-filter.
 all_filters = reshape(all_coeffs, 2^pfb_bits, total_taps);

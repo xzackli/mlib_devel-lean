@@ -56,44 +56,79 @@ defaults = {'PFBSize', 5, 'TotalTaps', 2, ...
     'WindowType', 'hamming', 'n_inputs', 1, 'MakeBiplex', 'off', ...
     'BitWidthIn', 8, 'BitWidthOut', 0, 'CoeffBitWidth', 18, ...
     'CoeffDistMem', 'off', 'add_latency', 1, 'mult_latency', 2, ...
-    'bram_latency', 2, 'conv_latency', 1, ...
+    'bram_latency', 2, 'fan_latency', 1, 'conv_latency', 1, ...
     'quantization', 'Round  (unbiased: +/- Inf)', ...
     'fwidth', 1, 'mult_spec', [2 2], ...
     'adder_folding', 'on', 'adder_imp', 'Fabric', ...
     'n_pol_blocks', 1, ...
-    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 1};
+    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 3};
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-clog('pfb_fir_real_init post same_state','trace');
 check_mask_type(blk, 'pfb_fir_real');
+% The shipped mask callback omits this evaluated edit.
+if ~any(strcmp(varargin(1:2:end), 'n_pol_blocks')) && ...
+        isfield(get_param(blk, 'DialogParameters'), 'n_pol_blocks')
+    workspace = get_param(blk, 'MaskWSVariables');
+    entry = [];
+    if ~isempty(workspace)
+        entry = find(strcmp({workspace.Name}, 'n_pol_blocks'), 1);
+    end
+    if isempty(entry)
+        n_pol_blocks = eval_param(blk, 'n_pol_blocks');
+    else
+        n_pol_blocks = workspace(entry).Value;
+    end
+    varargin = [varargin, {'n_pol_blocks', n_pol_blocks}];
+end
+n_pol_blocks = get_var('n_pol_blocks', 'defaults', defaults, varargin{:});
+validateattributes(n_pol_blocks, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+    mfilename, 'n_pol_blocks');
+
+% Preserve the evaluated edit for the adder tree, widen only for local arithmetic.
+mask_taps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+TotalTaps = double(mask_taps);
+WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
+custom_window = TotalTaps > 0 && strcmp(WindowType, 'userwindow');
+if ~custom_window && same_state(blk, 'defaults', defaults, varargin{:}), return, end
+clog('pfb_fir_real_init post same_state','trace');
 munge_block(blk, varargin{:});
 
 PFBSize = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
-TotalTaps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
-WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
 n_inputs = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
 n_pol_blocks = double(get_var('n_pol_blocks', 'defaults', defaults, varargin{:}));
 MakeBiplex = get_var('MakeBiplex', 'defaults', defaults, varargin{:});
-BitWidthIn = get_var('BitWidthIn', 'defaults', defaults, varargin{:});
-BitWidthOut = get_var('BitWidthOut', 'defaults', defaults, varargin{:});
-CoeffBitWidth = get_var('CoeffBitWidth', 'defaults', defaults, varargin{:});
+BitWidthIn = double(get_var('BitWidthIn', 'defaults', defaults, varargin{:}));
+BitWidthOut = double(get_var('BitWidthOut', 'defaults', defaults, varargin{:}));
+CoeffBitWidth = double(get_var('CoeffBitWidth', 'defaults', defaults, varargin{:}));
 CoeffDistMem = get_var('CoeffDistMem', 'defaults', defaults, varargin{:});
-add_latency = get_var('add_latency', 'defaults', defaults, varargin{:});
-mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
-fan_latency = get_var('fan_latency', 'defaults', defaults, varargin{:});
-bram_latency = get_var('bram_latency', 'defaults', defaults, varargin{:});
-conv_latency = get_var('conv_latency', 'defaults', defaults, varargin{:});
+add_latency = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+mult_latency = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+fan_latency = double(get_var('fan_latency', 'defaults', defaults, varargin{:}));
+bram_latency = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+conv_latency = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
-fwidth = get_var('fwidth', 'defaults', defaults, varargin{:});
-mult_spec = get_var('mult_spec', 'defaults', defaults, varargin{:});
+fwidth = double(get_var('fwidth', 'defaults', defaults, varargin{:}));
+mult_spec = double(get_var('mult_spec', 'defaults', defaults, varargin{:}));
 adder_folding = get_var('adder_folding', 'defaults', defaults, varargin{:});
 adder_imp = get_var('adder_imp', 'defaults', defaults, varargin{:});
 coeffs_share = get_var('coeffs_share', 'defaults', defaults, varargin{:});
+
+% Keep the empty configuration clear of coefficient and adder calculations.
+if TotalTaps == 0
+    delete_lines(blk);
+    clean_blocks(blk);
+    set_param(blk, 'AttributesFormatString', '');
+    save_state(blk, 'defaults', defaults, varargin{:});
+    return;
+end
 
 % Apply all delay dimensions together, including when reusing a first tap.
 % These edits also take precedence over the typed parent arguments during propagation.
 legacy_tap_dims = {'PFBSize', tostring(PFBSize), 'n_inputs', tostring(n_inputs)};
 first_tap_dims = [legacy_tap_dims, {'n_pol_blocks', tostring(n_pol_blocks)}];
+% Saved Slice, Reinterpret, Mult and Delay blocks evaluate these edits
+% directly. VMC expects doubles here. Keep the original adder count below.
+tap_args = {'TotalTaps', TotalTaps, 'BitWidthIn', BitWidthIn, ...
+            'CoeffBitWidth', CoeffBitWidth, 'mult_latency', mult_latency, 'defaults', defaults};
 
 % check the multiplier specifications first off
 tap_multipliers = multiplier_specification(mult_spec, TotalTaps, blk);
@@ -145,6 +180,12 @@ if BitWidthOut == 0
     BitWidthOut = adder_n_bits_out;
 end
 
+% Scaling changes the source binary point seen by the output converters.
+conv_quant = quantization;
+if BitWidthOut-1 >= adder_bin_pt_out+bit_growth
+    conv_quant = 'Truncate';
+end
+
 delete_lines(blk);
 
 % Add ports
@@ -177,10 +218,16 @@ for p=1:pols,
         if (p == 2) && (share_coefficients == true)
             blk_name = [in_name,'_delay'];
             reuse_block(blk, blk_name, 'xbsIndex_r4/Delay', ...
-                'latency', 'bram_latency+1+fan_latency', 'Position', [150 50*portnum*TotalTaps 150+100 50*portnum*TotalTaps+30]);
+                'latency', tostring(bram_latency+1+fan_latency), 'Position', [150 50*portnum*TotalTaps 150+100 50*portnum*TotalTaps+30]);
             add_line(blk, [in_name,'/1'], [blk_name,'/1']);
         else
             blk_name = [in_name,'_coeffs'];
+            if custom_window
+                previous = getSimulinkBlockHandle([blk,'/',blk_name]);
+                if previous ~= -1
+                    delete_block(previous);
+                end
+            end
             reuse_block(blk, blk_name, 'casper_library_pfbs/pfb_coeff_gen', ...
                 'nput', num2str(n-1), 'CoeffDistMem', CoeffDistMem, 'Position', [150 50*portnum*TotalTaps 150+100 50*portnum*TotalTaps+30]);
             propagate_vars([blk,'/',blk_name], 'defaults', defaults, varargin{:});
@@ -188,10 +235,42 @@ for p=1:pols,
             add_line(blk, 'sync/1', [blk_name,'/2']);    
         end
         
+        if p == 2 && share_coefficients
+            src_block = [strrep(in_name,'pol2','pol1'),'_coeffs'];
+            data_source = [in_name,'_delay/1'];
+        else
+            src_block = [in_name,'_coeffs'];
+            data_source = [src_block,'/1'];
+        end
+
         clog(['adding taps for pol ', num2str(p),' input ', num2str(n)],'pfb_fir_real_init_debug');
         for t = 1:TotalTaps,
             % first tap
             if t==1,
+                if TotalTaps == 1
+                    % The single coefficient already occupies the full coefficient bus.
+                    coeff_name = [in_name,'_coeff'];
+                    data_name = [in_name,'_data'];
+                    mult_name = [in_name,'_product'];
+                    reuse_block(blk, coeff_name, 'xbsIndex_r4/Reinterpret', ...
+                        'force_arith_type', 'on', 'arith_type', 'Signed  (2''s comp)', ...
+                        'force_bin_pt', 'on', 'bin_pt', tostring(CoeffBitWidth-1), ...
+                        'Position', [290 50*portnum 325 50*portnum+16]);
+                    reuse_block(blk, data_name, 'xbsIndex_r4/Reinterpret', ...
+                        'force_arith_type', 'on', 'arith_type', 'Signed  (2''s comp)', ...
+                        'force_bin_pt', 'on', 'bin_pt', tostring(BitWidthIn-1), ...
+                        'Position', [290 50*portnum+20 325 50*portnum+36]);
+                    reuse_block(blk, mult_name, 'xbsIndex_r4/Mult', ...
+                        'precision', 'Full', 'latency', tostring(mult_latency), 'en', 'off', ...
+                        'use_behavioral_HDL', tap_multipliers(1).use_hdl, ...
+                        'use_embedded', tap_multipliers(1).use_embedded, ...
+                        'Position', [360 50*portnum 410 50*portnum+32]);
+                    add_line(blk, [src_block,'/3'], [coeff_name,'/1']);
+                    add_line(blk, data_source, [data_name,'/1']);
+                    add_line(blk, [data_name,'/1'], [mult_name,'/1']);
+                    add_line(blk, [coeff_name,'/1'], [mult_name,'/2']);
+                    continue;
+                end
                 blk_name = [in_name,'_first_tap'];
                 tap_path = [blk, '/', blk_name];
                 tap_dims = first_tap_dims;
@@ -208,14 +287,7 @@ for p=1:pols,
                 reuse_block(blk, blk_name, 'casper_library_pfbs/first_tap_real', tap_dims{:}, ...
                     'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded, ...
                     'Position', [150*(t+1) 50*portnum*TotalTaps 150*(t+1)+100 50*portnum*TotalTaps+30]);
-                propagate_vars(tap_path, first_tap_dims{:}, 'defaults', defaults, varargin{:});
-                if (p == 2) && (share_coefficients == true)
-                    src_block = [strrep(in_name,'pol2','pol1'),'_coeffs'];
-                    data_source = [in_name,'_delay/1'];
-                else
-                    src_block = [in_name,'_coeffs'];
-                    data_source = [src_block,'/1'];
-                end
+                propagate_vars(tap_path, first_tap_dims{:}, tap_args{:}, varargin{:});
                 add_line(blk, data_source, [blk_name,'/1']);
                 add_line(blk, 'pol1_in1_coeffs/2', [blk_name,'/2']);
                 add_line(blk, [src_block,'/3'], [blk_name,'/3']);
@@ -225,7 +297,7 @@ for p=1:pols,
                 reuse_block(blk, blk_name, 'casper_library_pfbs/last_tap_real', ...
                     'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded, ...
                     'Position', [150*(t+1) 50*portnum*TotalTaps 150*(t+1)+100 50*portnum*TotalTaps+30]);
-                propagate_vars([blk, '/', blk_name],'defaults', defaults, varargin{:});
+                propagate_vars([blk, '/', blk_name], tap_args{:}, varargin{:});
             % intermediary taps
             else
                 blk_name = sprintf('%s_tap%d', in_name, t);
@@ -245,7 +317,7 @@ for p=1:pols,
         clog(['adder tree, scale and convert blocks for pol ',num2str(p),' input ',num2str(n)],'pfb_fir_real_init_debug');
         adder_name = sprintf('adder_%d_%d', p, n);
         reuse_block(blk, adder_name, 'casper_library_misc/adder_tree', ...
-            'n_inputs', tostring(TotalTaps), 'csp_latency', tostring(add_latency), ...
+            'n_inputs', tostring(mask_taps), 'csp_latency', tostring(add_latency), ...
             'first_stage_hdl', adder_folding, 'adder_imp', adder_imp, ...
             'Position', [150*(TotalTaps+2) 50*portnum*TotalTaps 150*(TotalTaps+2)+100 50*(portnum+1)*TotalTaps-20]);
 
@@ -273,17 +345,9 @@ for p=1:pols,
         reuse_block(blk, sprintf('scale_%d_%d', p, n), 'xbsIndex_r4/Scale', ...
             'scale_factor', tostring(scale_factor), ...
             'Position', [150*(TotalTaps+3) 50*(portnum+1)*TotalTaps-50 150*(TotalTaps+3)+30 50*(portnum+1)*TotalTaps-25]);
-        % Because we have handled bit growth for maximum gain, there can be no
-        % overflow so it can be set to "Wrap" to avoid unnecessary logic.  If
-        % BitWidthOut is greater than adder_bin_pt_out, set quantization to
-        % "Truncate" since there is no need to quantize.
-        if BitWidthOut > adder_bin_pt_out
-            quantization = 'Truncate';
-        end
         reuse_block(blk, sprintf('convert_%d_%d', p, n), 'xbsIndex_r4/Convert', ...
             'arith_type', 'Signed  (2''s comp)', 'n_bits', tostring(BitWidthOut), ...
-            'bin_pt', tostring(BitWidthOut-1), 'quantization', quantization, ...
-            'overflow', 'Wrap', 'latency', tostring(add_latency), ...
+            'bin_pt', tostring(BitWidthOut-1), 'quantization', conv_quant, 'overflow', 'Wrap', ...
             'latency',tostring(conv_latency), 'pipeline', 'on', ...
             'Position', [150*(TotalTaps+3)+60 50*(portnum+1)*TotalTaps-50 150*(TotalTaps+3)+90 50*(portnum+1)*TotalTaps-25]);
     end
@@ -296,6 +360,17 @@ for p=1:pols,
         adder_name = sprintf('adder_%d_%d', p, n);
         convert_name = sprintf('convert_%d_%d', p, n);
         scale_name = sprintf('scale_%d_%d', p, n);
+
+        if TotalTaps == 1
+            in_name = sprintf('pol%d_in%d', p, n);
+            if p == 1 && n == 1
+                reuse_block(blk, 'singleton_sync', 'xbsIndex_r4/Delay', ...
+                    'latency', tostring(mult_latency), 'Position', [425 25 455 45]);
+                add_line(blk, 'pol1_in1_coeffs/2', 'singleton_sync/1');
+            end
+            add_line(blk, 'singleton_sync/1', [adder_name,'/1']);
+            add_line(blk, [in_name,'_product/1'], [adder_name,'/2']);
+        end
 
         % sync gets a delay before it is output
         if n==1 && p==1,

@@ -40,12 +40,15 @@ function first_tap_real_init(blk, varargin)
 % fwidth = Scaling of the width of each PFB channel
 
 % Declare any default values for arguments you might like.
-defaults = {};
+defaults = {'n_pol_blocks', 1, 'block_version', 1};
+n_pol_blocks = get_var('n_pol_blocks', 'defaults', defaults, varargin{:});
+validateattributes(n_pol_blocks, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+    mfilename, 'n_pol_blocks');
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'first_tap_real');
 munge_block(blk, varargin{:});
 
-TotalTaps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+TotalTaps = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
 use_hdl = get_var('use_hdl','defaults', defaults, varargin{:});
 use_embedded = get_var('use_embedded','defaults', defaults, varargin{:});
 

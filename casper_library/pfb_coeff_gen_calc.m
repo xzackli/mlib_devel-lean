@@ -56,6 +56,10 @@ end
 if debug,
     coeff_vector = index;
 else
+    % Older PFB masks store this spelling in their popup values.
+    if strcmp(WindowType, 'bohamwin')
+        WindowType = 'bohmanwin';
+    end
     try
         windowval = transpose(window(WindowType, alltaps));
     catch err

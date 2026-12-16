@@ -11,15 +11,23 @@ function delay_bram_init(blk, varargin)
     'bram_latency', 2, ...
     'use_dsp48', 'off', ...
     'async', 'off', ...
-    'block_version', 3, ...
+    'block_version', 4, ...
   };
   
   check_mask_type(blk, 'delay_bram');
 
   DelayLen       = get_var('DelayLen', 'defaults', defaults, varargin{:});
+  async          = get_var('async', 'defaults', defaults, varargin{:});
+  parent = get_param(blk, 'Parent');
+  tap_child = false;
+  if strcmp(async, 'off') && strcmp(get_param(blk, 'Name'), 'delay_bram')
+    if strcmp(get_param(parent, 'Type'), 'block')
+      tap_child = any(strcmp(get_param(parent, 'MaskType'), ...
+        {'tap', 'pfb_tap_real', 'first_tap', 'first_tap_real'}));
+    end
+  end
   bram_latency   = get_var('bram_latency', 'defaults', defaults, varargin{:});
   use_dsp48      = get_var('use_dsp48', 'defaults', defaults, varargin{:});
-  async          = get_var('async', 'defaults', defaults, varargin{:});
 
   if islogical(DelayLen), DelayLen = double(DelayLen); end
   validateattributes(DelayLen, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
@@ -31,14 +39,21 @@ function delay_bram_init(blk, varargin)
       error('delay_bram_init: BRAM requires at least one clock of latency and two ring addresses.');
     end
   end
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  state = {'defaults', defaults, 'tap_child', tap_child, varargin{:}};
+  if same_state(blk, state{:}), return, end
   munge_block(blk, varargin{:});
   delete_lines(blk);
 
-  %default state, do nothing 
   if DelayLen == 0,
+    % The tap's parallel sync_delay already passes sync through at zero.
+    if tap_child
+      reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', 'Position', [40 113 70 127]);
+      reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', 'Position', [240 113 270 127]);
+      add_line(blk, 'din/1', 'dout/1');
+      restore_tap_lines(parent, blk);
+    end
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+    save_state(blk, state{:});
     clog('exiting delay_bram_init',{'trace', 'delay_bram_init_debug'});
     return;
   end
@@ -102,6 +117,9 @@ function delay_bram_init(blk, varargin)
     reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', ...
         'Position', [240 113 270 127]);
     add_line(blk, 'ram/1', 'dout/1');
+    if tap_child
+      restore_tap_lines(parent, blk);
+    end
   else
     % NOTE: The code above is the origional draw script. The code 
     % below is to implement a fix for the Xilinx SPRAM issue when the 'en' 
@@ -149,7 +167,27 @@ function delay_bram_init(blk, varargin)
 
   clean_blocks(blk);
 
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state{:});
   clog('exiting delay_bram_init', {'trace','delay_bram_init_debug'});
 
 end %function
+
+function restore_tap_lines(parent, delay)
+  % Older zero-length draws removed the delay ports and their parent lines.
+  delay_ports = get_param(delay, 'PortHandles');
+  dout_ports = get_param([parent,'/dout'], 'PortHandles');
+  restore_input(parent, 'din/1', 'delay_bram/1', delay_ports.Inport(1));
+  restore_input(parent, 'delay_bram/1', 'dout/1', dout_ports.Inport(1));
+end
+
+function restore_input(parent, source, dest, dest_port)
+  line = get_param(dest_port, 'Line');
+  if line ~= -1
+    if get_param(line, 'SrcPortHandle') ~= -1
+      return;
+    end
+    % Remove only the source-less segment at this destination.
+    delete_line(line);
+  end
+  add_line(parent, source, dest, 'autorouting', 'on');
+end
