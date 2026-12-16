@@ -57,18 +57,18 @@ class snap_adc(YellowBlock):
         inst.add_parameter('ADC_DATA_WIDTH', int(self.adc_data_width))
 
         # ports which go to simulink
-        inst.add_port('a1', self.fullname+'_a1', width=self.adc_data_width)
-        inst.add_port('a2', self.fullname+'_a2', width=self.adc_data_width)
-        inst.add_port('a3', self.fullname+'_a3', width=self.adc_data_width)
-        inst.add_port('a4', self.fullname+'_a4', width=self.adc_data_width)
-        inst.add_port('b1', self.fullname+'_b1', width=self.adc_data_width)
-        inst.add_port('b2', self.fullname+'_b2', width=self.adc_data_width)
-        inst.add_port('b3', self.fullname+'_b3', width=self.adc_data_width)
-        inst.add_port('b4', self.fullname+'_b4', width=self.adc_data_width)
-        inst.add_port('c1', self.fullname+'_c1', width=self.adc_data_width)
-        inst.add_port('c2', self.fullname+'_c2', width=self.adc_data_width)
-        inst.add_port('c3', self.fullname+'_c3', width=self.adc_data_width)
-        inst.add_port('c4', self.fullname+'_c4', width=self.adc_data_width)
+        inst.add_port('a1', self.gateway_name('a1', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('a2', self.gateway_name('a2', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('a3', self.gateway_name('a3', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('a4', self.gateway_name('a4', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('b1', self.gateway_name('b1', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('b2', self.gateway_name('b2', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('b3', self.gateway_name('b3', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('b4', self.gateway_name('b4', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('c1', self.gateway_name('c1', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('c2', self.gateway_name('c2', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('c3', self.gateway_name('c3', clean_stem=True), width=self.adc_data_width)
+        inst.add_port('c4', self.gateway_name('c4', clean_stem=True), width=self.adc_data_width)
 
         # ports which go to the wb controller. Any ports which don't go to top level need
         # corresponding signals to be added to top.v. **Not anymore, this is now default behaviour!**
@@ -155,7 +155,8 @@ class snap_adc(YellowBlock):
         snap_chan = ['a','b','c','d','e','f','g','h']
         for k in range(self.num_units):
             # Embedded wb-RAM
-            din = self.fullname+'_%s'%snap_chan[k]
+            channels = [self.gateway_name('%s%d' % (snap_chan[k], i), clean_stem=True)
+                        for i in range(1, 5)]
             wbram = top.get_instance(entity='wb_bram', name='adc16_wb_ram%d'%k, comment='Embedded ADC16 bram')
             wbram.add_parameter('LOG_USER_WIDTH',self.LOG_USER_WIDTH)
             wbram.add_parameter('USER_ADDR_BITS','10')
@@ -163,8 +164,7 @@ class snap_adc(YellowBlock):
             wbram.add_wb_interface(regname='adc16_wb_ram%d'%k, mode='rw', nbytes=(self.adc_data_width//8)*4*2**10, typecode=TYPECODE_SWREG)
             wbram.add_port('user_clk','adc0_clk', parent_sig=False)
             wbram.add_port('user_addr','adc16_snap_addr', width=10)
-            #wbram.add_port('user_din','{%s1, %s2, %s3, %s4}'%(din,din,din,din), parent_sig=False)
-            wbram.add_port('user_din',self.reorder_ports([din+'1',din+'2',din+'3',din+'4']), parent_sig=False)
+            wbram.add_port('user_din',self.reorder_ports(channels), parent_sig=False)
             wbram.add_port('user_we','adc16_snap_we')
             wbram.add_port('user_dout','')
 

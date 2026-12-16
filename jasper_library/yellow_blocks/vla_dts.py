@@ -53,13 +53,13 @@ class vla_dts(YellowBlock):
         inst.add_port('clkout', 'user_clk')
 
         # ports which go to simulink
-        inst.add_port('rst',     self.fullname+'_rst')
-        inst.add_port('dout',    self.fullname+'_frame_out', width=128*12//(2**self.mux_factor_bits))
-        inst.add_port('index',   self.fullname+'_index', width=12)
-        inst.add_port('one_sec', self.fullname+'_one_sec', width=12)
-        inst.add_port('ten_sec', self.fullname+'_ten_sec', width=12)
-        inst.add_port('locked',  self.fullname+'_locked', width=12)
-        inst.add_port('sync',    self.fullname+'_sync', width=12)
+        inst.add_port('rst',     self.gateway_name('rst'))
+        inst.add_port('dout',    self.gateway_name('frame_out'), width=128*12//(2**self.mux_factor_bits))
+        inst.add_port('index',   self.gateway_name('index'), width=12)
+        inst.add_port('one_sec', self.gateway_name('one_sec'), width=12)
+        inst.add_port('ten_sec', self.gateway_name('ten_sec'), width=12)
+        inst.add_port('locked',  self.gateway_name('locked'), width=12)
+        inst.add_port('sync',    self.gateway_name('sync'), width=12)
 
         # External ports
         inst.add_port('rx_p', self.portbase+'_rx_p', width=12, parent_port=True, dir='in')

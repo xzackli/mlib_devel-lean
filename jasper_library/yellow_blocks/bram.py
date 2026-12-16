@@ -39,15 +39,15 @@ class bram(YellowBlock):
             top.add_signal(self.unique_name + '_' + self.unique_name + '_data_out', width=self.data_width)
             top.add_signal(self.unique_name + '_' + self.unique_name + '_we', width=1)
 
-            top.add_signal(self.fullname + '_addr', width=self.addr_width)
-            top.add_signal(self.fullname + '_data_in', width=self.data_width)
-            top.add_signal(self.fullname + '_data_out', width=self.data_width)
-            top.add_signal(self.fullname + '_we', width=1)
+            top.add_signal(self.gateway_name('addr'), width=self.addr_width)
+            top.add_signal(self.gateway_name('data_in'), width=self.data_width)
+            top.add_signal(self.gateway_name('data_out'), width=self.data_width)
+            top.add_signal(self.gateway_name('we'), width=1)
 
-            top.assign_signal(self.unique_name + '_' + self.unique_name + '_addr',      self.fullname + '_addr')
-            top.assign_signal(self.unique_name + '_' + self.unique_name + '_data_in',   self.fullname + '_data_in')
-            top.assign_signal(self.unique_name + '_' + self.unique_name + '_data_out',  self.fullname + '_data_out')
-            top.assign_signal(self.unique_name + '_' + self.unique_name + '_we',        self.fullname + '_we')
+            top.assign_signal(self.unique_name + '_' + self.unique_name + '_addr',      self.gateway_name('addr'))
+            top.assign_signal(self.unique_name + '_' + self.unique_name + '_data_in',   self.gateway_name('data_in'))
+            top.assign_signal(self.gateway_name('data_out'), self.unique_name + '_' + self.unique_name + '_data_out')
+            top.assign_signal(self.unique_name + '_' + self.unique_name + '_we',        self.gateway_name('we'))
 
 
         else:
@@ -55,10 +55,10 @@ class bram(YellowBlock):
             inst = top.get_instance(entity=module, name=self.fullname)
             inst.add_wb_interface(regname=self.unique_name, mode='rw', nbytes=self.depth*self.data_width//8, typecode=self.typecode) #width is in bits
             inst.add_port('user_clk',  signal='user_clk', parent_sig=False, parent_port=False)
-            inst.add_port('user_addr', signal='%s_addr'%self.fullname, width=self.addr_width)
-            inst.add_port('user_din',  signal='%s_data_in'%self.fullname, width=self.data_width)
-            inst.add_port('user_we',   signal='%s_we'%self.fullname)
-            inst.add_port('user_dout', signal='%s_data_out'%self.fullname, width=self.data_width)
+            inst.add_port('user_addr', signal=self.gateway_name('addr'), width=self.addr_width)
+            inst.add_port('user_din',  signal=self.gateway_name('data_in'), width=self.data_width)
+            inst.add_port('user_we',   signal=self.gateway_name('we'))
+            inst.add_port('user_dout', signal=self.gateway_name('data_out'), width=self.data_width)
             inst.add_parameter('LOG_USER_WIDTH', int(log(self.data_width,2)))
             inst.add_parameter('USER_ADDR_BITS', self.addr_width)
             inst.add_parameter('N_REGISTERS', self.n_registers)

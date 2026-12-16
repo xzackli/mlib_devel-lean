@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter, defaultdict, deque, namedtuple
 from decimal import Decimal, InvalidOperation
 from functools import partial
 import casper_platform as platform
@@ -36,6 +37,7 @@ import xml.etree.ElementTree as ET
 
 #JH: I don't know what this is, but I suspect here is a better place for it than constraints.py
 MAX_IMAGE_CHUNK_SIZE = 1988
+Gateway = namedtuple('Gateway', 'path suffix name legacy optional ref')
 
 try:
     from katversion import get_version as kat_get_version
@@ -504,6 +506,8 @@ class Toolflow(object):
         if not children:
             return
         else:
+            for child in children:
+                child.is_generated_child = True
             population += children
             if not recursive:
                 return
@@ -517,15 +521,24 @@ class Toolflow(object):
         top VerilogModule instance
         """
         self.logger.info('top: %s' % self.topfile)
+        self.gateways = {}
+        peripheral_owners = {}
+
         for obj in self.periph_objs:
             self.logger.debug('modifying top for obj %s' % obj.name)
             # self.top.set_cur_blk(obj.fullname)
             if '/' in obj.fullpath:
                 obj.fullpath = obj.fullpath.partition('/')[2]
             self.top.set_cur_blk('%s: %s'%(obj.tag.split(':')[1], obj.fullpath))
-            obj.modify_top(self.top)
+            obj.register_gateway = self._claim_gateway
+            try:
+                with verilog.peripheral_scope(self.top, obj, peripheral_owners):
+                    obj.modify_top(self.top)
+            finally:
+                obj.register_gateway = None
             self.sources += obj.sources
             self.ips += obj.ips
+        exports = self._resolve_gateway_ports()
         # add AXI4-Lite architecture specfic stuff, which must be called after all yellow blocks have modified top.
         if 'AXI4-Lite' in self.plat.mmbus_architecture:
             # Make an AXI4-Lite interconnect yellow block and let it modify top
@@ -539,6 +552,8 @@ class Toolflow(object):
             self.xml2vhdl()
             # add the AXI4lite yellowblock to the peripherals manually
             self.periph_objs.append(axi4lite_interconnect)
+
+        self.gateway_signals = self._bind_gateway_nets(exports)
 
     def _finalize_top(self):
         """
@@ -567,8 +582,9 @@ class Toolflow(object):
             if 'clock_enable' in list(sorted(usermodule.keys())):
                 inst.add_port(name=usermodule['clock_enable'], signal='1\'b1',
                               parent_sig=False)
-            for port in usermodule['ports']:
-                inst.add_port(name=port, signal=port, parent_sig=False)
+            for port in usermodule['ports'] or ():
+                inst.add_port(name=port, signal=self.gateway_signals.get(port, port),
+                              parent_sig=False)
 
             if usermodule['sources'] is not None:
                 for source in usermodule['sources']:
@@ -576,6 +592,126 @@ class Toolflow(object):
             # if usermodule['tcl_sources'] is not None:
             #    for source in usermodule['tcl_sources']:
             #        self.tcl_sources += glob.glob(source)
+
+    def _claim_gateway(self, path, suffix, name, legacy, optional):
+        # Repeated references from one block share a token. Distinct sources
+        # keep distinct tokens even when clear_name gives them the same spelling.
+        key = (path, suffix)
+        if key not in self.gateways:
+            ref = 'gateway@%d@' % len(self.gateways)
+            self.gateways[key] = Gateway(path, suffix, name, legacy, optional, ref)
+        elif not optional and self.gateways[key].optional:
+            self.gateways[key] = self.gateways[key]._replace(optional=False)
+        return self.gateways[key].ref
+
+    def _bind_gateway_nets(self, exports):
+        """Allocate wires in the enclosing module, keeping child port names intact."""
+        if not self.gateways:
+            return {}
+        top = self.top
+        occupied = {name for declarations in (top.instances, top.ports, top.signals,
+                                              top.parameters, top.localparams)
+                    for group in declarations.values() for name in group}
+        for module, spec in self.user_modules.items():
+            occupied.add(module + '_inst')
+            occupied.update(port for port in spec['ports'] or () if port not in exports)
+        port_groups = [ports for group in top.instances.values() for inst in group.values()
+                       for ports in inst.ports.values()]
+        occupied.update(p.signal for ports in port_groups for p in ports.values()
+                        if p.parent_sig or p.parent_port)
+        # Include literal top-level declarations supplied by a BSP.
+        identifiers = r'[A-Za-z_][A-Za-z0-9_$]*'
+        occupied.update(re.findall(identifiers, top.raw_str))
+        if top.topfile:
+            with open(top.topfile) as template:
+                occupied.update(re.findall(identifiers, template.read()))
+
+        nets = {}
+        for gateway in sorted(self.gateways.values()):
+            wire = gateway.name
+            while wire in occupied:
+                wire += '$gateway'
+            nets[gateway.ref] = wire
+            occupied.add(wire)
+
+        reference = re.compile(r'gateway@[0-9]+@')
+        def bind(expression):
+            return reference.sub(lambda match: nets[match[0]], expression)
+
+        # Most connections are child ports. Some blocks also declare their
+        # own wires (GPIO passthrough, AXI BRAM) or use them in concatenations.
+        for ports in port_groups:
+            for name, port in ports.items():
+                if port.signal and 'gateway@' in port.signal:
+                    ports[name] = verilog.Port(**dict(vars(port), signal=bind(port.signal)))
+        for signals in top.signals.values():
+            for name in list(signals):
+                if 'gateway@' in name:
+                    signal = signals.pop(name)
+                    wire = bind(name)
+                    signals[wire] = verilog.Signal(**dict(vars(signal), name=wire))
+        for assignments in top.assignments.values():
+            for lhs, assignment in list(assignments.items()):
+                rhs = assignment['rhs']
+                if 'gateway@' in lhs or 'gateway@' in rhs:
+                    del assignments[lhs]
+                    wire = bind(lhs)
+                    assignments[wire] = dict(assignment, lhs=wire, rhs=bind(rhs))
+        return {port: nets[gateway.ref] for port, gateway in exports.items()}
+
+    def _resolve_gateway_ports(self):
+        exported = Counter(port for module in self.user_modules.values()
+                           for port in (module['ports'] or ()))
+        ports = {}
+        owners = defaultdict(set)
+        for gateway in self.gateways.values():
+            matches = {port for port in (gateway.name, gateway.legacy) if port in exported}
+            if not matches and not gateway.optional:
+                raise ValueError("Missing exported gateway %r for %r (legacy %r)"
+                                 % (gateway.name, gateway.path, gateway.legacy))
+            ports[gateway] = matches
+            for port in matches:
+                owners[port].add(gateway)
+
+        def paths(claims):
+            return ', '.join(repr(path) for path in sorted({g.path for g in claims}))
+
+        all_owners = {port: claims.copy() for port, claims in owners.items()}
+        for port, claims in owners.items():
+            if exported[port] > 1:
+                raise ValueError("Gateway port %r for %s is exported %d times"
+                                 % (port, paths(claims), exported[port]))
+
+        # Every saved port needs one owner and every required gateway needs
+        # one port. Consume forced pairs from either side of that relation.
+        forced = deque((port, next(iter(claims))) for port, claims in owners.items()
+                       if len(claims) == 1)
+        forced.extend((next(iter(matches)), g) for g, matches in ports.items()
+                      if len(matches) == 1 and not g.optional)
+        bound = {}
+        while forced:
+            port, gateway = forced.popleft()
+            if bound.get(port) == gateway:
+                continue
+            bound[port] = gateway
+            for other in owners.pop(port) - {gateway}:
+                ports[other].remove(port)
+                if not other.optional:
+                    if not ports[other]:
+                        raise ValueError("Gateway port %r is shared by %s" % (port, paths(all_owners[port])))
+                    if len(ports[other]) == 1:
+                        forced.append((next(iter(ports[other])), other))
+            for extra in ports.pop(gateway) - {port}:
+                owners[extra].remove(gateway)
+                if not owners[extra]:
+                    raise ValueError("Ambiguous exports %r and %r for %s"
+                                     % (port, extra, paths(all_owners[port] | all_owners[extra])))
+                if len(owners[extra]) == 1:
+                    forced.append((extra, next(iter(owners[extra]))))
+        if owners:
+            port, claims = next(iter(owners.items()))
+            raise ValueError("Ambiguous gateway port %r is shared by %s" % (port, paths(claims)))
+        return bound
 
     def write_core_info(self):
         self.cores = []

@@ -1,5 +1,6 @@
 import os
 import logging
+import re
 from glob import glob
 import collections.abc
 
@@ -147,8 +148,31 @@ class YellowBlock(object):
             self.fullname = makeshift_name
             self.unique_name = makeshift_name
             self.logger.warning("%r doesn't have an attribute 'fullpath'"%self)
+        # Toolflow shortens fullpath for top-level comments during elaboration.
+        self.gateway_source_path = self.fullpath
+        self.is_generated_child = False
+        self.register_gateway = None
         self.initialize()
         self.check_support()
+
+    def gateway_name(self, suffix, *, clean_stem=False, optional=False):
+        """Name and claim a model-facing net using the mask's clear_name rules."""
+        path = self.gateway_source_path
+        if clean_stem:
+            name = re.sub(r'[^A-Za-z0-9]+', '_', path).strip('_') + '_' + suffix
+        else:
+            name = re.sub(r'[^A-Za-z0-9]+', '_', path + '_' + suffix).strip('_')
+        if self.register_gateway is not None:
+            return self.register_gateway(path, suffix, name, self.fullname + '_' + suffix, optional)
+        return name
+
+    def exact_gateway_name(self, suffix):
+        """Claim the slash-flattened name used verbatim by software-register masks."""
+        name = self.fullname + '_' + suffix
+        # Generated control registers connect directly to their parent block.
+        if self.is_generated_child or self.register_gateway is None:
+            return name
+        return self.register_gateway(self.gateway_source_path, suffix, name, name, False)
 
     def __str__(self):
         return "YellowBlock Object: %s (%s)"%(self.blk,self.fullname)

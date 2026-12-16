@@ -55,30 +55,30 @@ class ten_gbe(YellowBlock):
         ktge.add_port('clk', 'user_clk', parent_sig=False)
 
         # Simulink ports
-        ktge.add_port('rst', '%s_rst'%self.fullname)
+        ktge.add_port('rst', self.gateway_name('rst'))
         # tx
-        ktge.add_port('tx_valid       ', '%s_tx_valid'%self.fullname)
-        ktge.add_port('tx_afull       ', '%s_tx_afull'%self.fullname)
-        ktge.add_port('tx_overflow    ', '%s_tx_overflow'%self.fullname)
-        ktge.add_port('tx_end_of_frame', '%s_tx_end_of_frame'%self.fullname)
-        ktge.add_port('tx_data        ', '%s_tx_data'%self.fullname, width=64)
-        ktge.add_port('tx_dest_ip     ', '%s_tx_dest_ip'%self.fullname, width=32)
-        ktge.add_port('tx_dest_port   ', '%s_tx_dest_port'%self.fullname, width=16)
+        ktge.add_port('tx_valid       ', self.gateway_name('tx_valid'))
+        ktge.add_port('tx_afull       ', self.gateway_name('tx_afull'))
+        ktge.add_port('tx_overflow    ', self.gateway_name('tx_overflow'))
+        ktge.add_port('tx_end_of_frame', self.gateway_name('tx_end_of_frame'))
+        ktge.add_port('tx_data        ', self.gateway_name('tx_data'), width=64)
+        ktge.add_port('tx_dest_ip     ', self.gateway_name('tx_dest_ip'), width=32)
+        ktge.add_port('tx_dest_port   ', self.gateway_name('tx_dest_port'), width=16)
         # rx
-        ktge.add_port('rx_valid', '%s_rx_valid'%self.fullname)
-        ktge.add_port('rx_end_of_frame', '%s_rx_end_of_frame'%self.fullname)
-        ktge.add_port('rx_data',         '%s_rx_data'%self.fullname, width=64)
-        ktge.add_port('rx_source_ip',    '%s_rx_source_ip'%self.fullname, width=32)
-        ktge.add_port('rx_source_port',  '%s_rx_source_port'%self.fullname, width=16)
-        ktge.add_port('rx_bad_frame',    '%s_rx_bad_frame'%self.fullname)
-        ktge.add_port('rx_overrun',      '%s_rx_overrun'%self.fullname)
-        ktge.add_port('rx_overrun_ack',  '%s_rx_overrun_ack'%self.fullname)
-        ktge.add_port('rx_ack', '%s_rx_ack'%self.fullname)
+        ktge.add_port('rx_valid', self.gateway_name('rx_valid'))
+        ktge.add_port('rx_end_of_frame', self.gateway_name('rx_end_of_frame'))
+        ktge.add_port('rx_data',         self.gateway_name('rx_data'), width=64)
+        ktge.add_port('rx_source_ip',    self.gateway_name('rx_source_ip'), width=32)
+        ktge.add_port('rx_source_port',  self.gateway_name('rx_source_port'), width=16)
+        ktge.add_port('rx_bad_frame',    self.gateway_name('rx_bad_frame'))
+        ktge.add_port('rx_overrun',      self.gateway_name('rx_overrun'))
+        ktge.add_port('rx_overrun_ack',  self.gateway_name('rx_overrun_ack'))
+        ktge.add_port('rx_ack', self.gateway_name('rx_ack'))
 
         # Status LEDs
-        ktge.add_port('led_up', '%s_led_up'%self.fullname)
-        ktge.add_port('led_rx', '%s_led_rx'%self.fullname)
-        ktge.add_port('led_tx', '%s_led_tx'%self.fullname)
+        ktge.add_port('led_up', self.gateway_name('led_up'))
+        ktge.add_port('led_rx', self.gateway_name('led_rx'))
+        ktge.add_port('led_tx', self.gateway_name('led_tx'))
 
         # Wishbone memory for status registers / ARP table
         ktge.add_wb_interface(self.unique_name, mode='rw', nbytes=0xF000, typecode=self.typecode) # as in matlab code
@@ -745,30 +745,30 @@ class tengbaser_xilinx_ultrascale(ten_gbe):
         ktge.add_port('clk', 'user_clk', parent_sig=False)
 
         # Simulink ports
-        ktge.add_port('rst', '%s_rst'%self.fullname)
+        ktge.add_port('rst', self.gateway_name('rst'))
         # tx
-        ktge.add_port('tx_valid       ', '%s_tx_valid'%self.fullname)
-        ktge.add_port('tx_afull       ', '%s_tx_afull'%self.fullname)
-        ktge.add_port('tx_overflow    ', '%s_tx_overflow'%self.fullname)
-        ktge.add_port('tx_end_of_frame', '%s_tx_end_of_frame'%self.fullname)
-        ktge.add_port('tx_data        ', '%s_tx_data'%self.fullname, width=64)
-        ktge.add_port('tx_dest_ip     ', '%s_tx_dest_ip'%self.fullname, width=32)
-        ktge.add_port('tx_dest_port   ', '%s_tx_dest_port'%self.fullname, width=16)
+        ktge.add_port('tx_valid       ', self.gateway_name('tx_valid'))
+        ktge.add_port('tx_afull       ', self.gateway_name('tx_afull'))
+        ktge.add_port('tx_overflow    ', self.gateway_name('tx_overflow'))
+        ktge.add_port('tx_end_of_frame', self.gateway_name('tx_end_of_frame'))
+        ktge.add_port('tx_data        ', self.gateway_name('tx_data'), width=64)
+        ktge.add_port('tx_dest_ip     ', self.gateway_name('tx_dest_ip'), width=32)
+        ktge.add_port('tx_dest_port   ', self.gateway_name('tx_dest_port'), width=16)
         # rx
-        ktge.add_port('rx_valid', '%s_rx_valid'%self.fullname)
-        ktge.add_port('rx_end_of_frame', '%s_rx_end_of_frame'%self.fullname)
-        ktge.add_port('rx_data',         '%s_rx_data'%self.fullname, width=64)
-        ktge.add_port('rx_source_ip',    '%s_rx_source_ip'%self.fullname, width=32)
-        ktge.add_port('rx_source_port',  '%s_rx_source_port'%self.fullname, width=16)
-        ktge.add_port('rx_bad_frame',    '%s_rx_bad_frame'%self.fullname)
-        ktge.add_port('rx_overrun',      '%s_rx_overrun'%self.fullname)
-        ktge.add_port('rx_overrun_ack',  '%s_rx_overrun_ack'%self.fullname)
-        ktge.add_port('rx_ack', '%s_rx_ack'%self.fullname)
+        ktge.add_port('rx_valid', self.gateway_name('rx_valid'))
+        ktge.add_port('rx_end_of_frame', self.gateway_name('rx_end_of_frame'))
+        ktge.add_port('rx_data',         self.gateway_name('rx_data'), width=64)
+        ktge.add_port('rx_source_ip',    self.gateway_name('rx_source_ip'), width=32)
+        ktge.add_port('rx_source_port',  self.gateway_name('rx_source_port'), width=16)
+        ktge.add_port('rx_bad_frame',    self.gateway_name('rx_bad_frame'))
+        ktge.add_port('rx_overrun',      self.gateway_name('rx_overrun'))
+        ktge.add_port('rx_overrun_ack',  self.gateway_name('rx_overrun_ack'))
+        ktge.add_port('rx_ack', self.gateway_name('rx_ack'))
 
         # Status LEDs
-        ktge.add_port('led_up', '%s_led_up'%self.fullname)
-        ktge.add_port('led_rx', '%s_led_rx'%self.fullname)
-        ktge.add_port('led_tx', '%s_led_tx'%self.fullname)
+        ktge.add_port('led_up', self.gateway_name('led_up'))
+        ktge.add_port('led_rx', self.gateway_name('led_rx'))
+        ktge.add_port('led_tx', self.gateway_name('led_tx'))
 
         # Wishbone memory for status registers / ARP table
         #ktge.add_wb_interface(self.unique_name, mode='rw', nbytes=0xF000, typecode=self.typecode) # as in matlab code

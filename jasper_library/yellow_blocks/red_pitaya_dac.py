@@ -52,10 +52,10 @@ class red_pitaya_dac(YellowBlock):
         inst.add_port('DSP_RST_IN', signal='user_rst', parent_sig=False, dir='in')
 
         # Simulink interface to/from yellow block to DAC firmware module
-        inst.add_port('DAC_RST_IN', signal='%s_dac_reset_in' % self.fullname, dir='in')
-        inst.add_port('DAC_DATA_VAL_IN', signal='%s_dac_data_valid_in' % self.fullname, dir='in')
-        inst.add_port('DAC0_DATA_I_IN', signal='%s_dac0_data_i_in' % self.fullname, dir='in',width=self.bits)
-        inst.add_port('DAC1_DATA_Q_IN', signal='%s_dac1_data_q_in' % self.fullname, dir='in',width=self.bits)
+        inst.add_port('DAC_RST_IN', signal=self.gateway_name('dac_reset_in'), dir='in')
+        inst.add_port('DAC_DATA_VAL_IN', signal=self.gateway_name('dac_data_valid_in'), dir='in')
+        inst.add_port('DAC0_DATA_I_IN', signal=self.gateway_name('dac0_data_i_in'), dir='in',width=self.bits)
+        inst.add_port('DAC1_DATA_Q_IN', signal=self.gateway_name('dac1_data_q_in'), dir='in',width=self.bits)
 
 
     def gen_constraints(self):

@@ -1,3 +1,5 @@
+from collections import Counter
+
 from .yellow_block import YellowBlock
 from constraints import PortConstraint, RawConstraint
 
@@ -15,16 +17,29 @@ class i2c_interface(YellowBlock):
         # Create a name for the external pins, which depends on the type of yellow block,
         # but not the model name (i.e., NOT self.fullname). This makes PR easier since
         # the top-level interface doesn't vary between models.
-        self.sda_portname = "i2c_{sda_gpio}{sda_index}_sda_io".format(
-            sda_gpio=self.sda_gpio, sda_index=self.sda_gpio_index)
-        self.scl_portname = "i2c_{scl_gpio}{scl_index}_scl_io".format(
-            scl_gpio=self.scl_gpio, scl_index=self.scl_gpio_index)
+        legacy_counts = Counter(
+            f'{bank}{index}'
+            for bank, pins in self.platform._pins.items()
+            for index in range(len(pins))
+        )
+        self.sda_portname = self._pin_portname(self.sda_gpio, self.sda_gpio_index, 'sda', legacy_counts)
+        self.scl_portname = self._pin_portname(self.scl_gpio, self.scl_gpio_index, 'scl', legacy_counts)
+
+    @staticmethod
+    def _pin_portname(bank, index, role, legacy_counts):
+        legacy = f'{bank}{index}'
+        if legacy_counts[legacy] <= 1:
+            return f'i2c_{legacy}_{role}_io'
+        # Ambiguous legacy XDC or template bindings must use this spelling.
+        # Hex cannot contain the separator, and i2cpin_ is outside i2c_.
+        return f'i2cpin_{bank.encode("utf-8").hex()}_{index}_{role}_io'
 
     def modify_top(self, top):
         module = 'i2c_master_top'
         inst = top.get_instance(entity=module, name=self.fullname)
         inst.add_wb_interface(regname=self.unique_name, mode='rw', nbytes=4*16)
         inst.add_parameter('ARST_LVL', '1\'b1')
+        inst.add_parameter('WB_PULSED', "1'b1")
         inst.add_port('arst_i', signal='1\'b0')
 
         inst.add_port('scl_pad_i', self.fullname + '_scl_pad_i')

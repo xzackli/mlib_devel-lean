@@ -50,10 +50,10 @@ class red_pitaya_adc(YellowBlock):
 
 
         # Simulink interface to/from yellow block to ADC firmware module
-        inst.add_port('ADC_RST_IN', signal='%s_adc_reset_in' % self.fullname, dir='in')
-        inst.add_port('ADC_DATA_VAL_OUT', signal='%s_adc_data_val_out' % self.fullname, dir='out')
-        inst.add_port('ADC0_DATA_I_OUT', signal='%s_adc0_data_i_out' % self.fullname, dir='out',width=self.bits)
-        inst.add_port('ADC1_DATA_Q_OUT', signal='%s_adc1_data_q_out' % self.fullname, dir='out',width=self.bits)
+        inst.add_port('ADC_RST_IN', signal=self.gateway_name('adc_reset_in'), dir='in')
+        inst.add_port('ADC_DATA_VAL_OUT', signal=self.gateway_name('adc_data_val_out'), dir='out')
+        inst.add_port('ADC0_DATA_I_OUT', signal=self.gateway_name('adc0_data_i_out'), dir='out',width=self.bits)
+        inst.add_port('ADC1_DATA_Q_OUT', signal=self.gateway_name('adc1_data_q_out'), dir='out',width=self.bits)
 
 
     def gen_constraints(self):

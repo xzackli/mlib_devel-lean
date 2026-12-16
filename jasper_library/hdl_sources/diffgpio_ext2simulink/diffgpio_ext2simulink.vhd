@@ -12,7 +12,8 @@ entity diffgpio_ext2simulink is
     		  DDR : integer := 0;
     		  CLK_PHASE : integer := 0;
               REG_IOB : string := "true";
-          USE_DELAY : integer := 0
+          USE_DELAY : integer := 0;
+          SIM_DEVICE : string := "ULTRASCALE"
      );
 	 Port (
 		gateway   : out std_logic_vector((WIDTH)-1         downto 0);
@@ -35,7 +36,7 @@ architecture Behavioral of diffgpio_ext2simulink is
     attribute IOB: string;
 	signal one  : std_logic := '1';
 	signal zero : std_logic := '0';
-  signal io_pad_delay: std_logic_vector(WIDTH-1 downto 0);
+  signal io_pad_delay: std_logic_vector(WIDTH/(DDR+1)-1 downto 0);
   signal delay_load_enR: std_logic;
   signal delay_load_strobe: std_logic;
 begin
@@ -80,15 +81,16 @@ begin
     end generate DIFFBUF_GEN;
 
   DELAYGEN: if USE_DELAY = 1 generate
-		DELAY_BITGEN : for i in 0 to (WIDTH-1) generate
+		DELAY_BITGEN : for i in 0 to (WIDTH/(DDR+1)-1) generate
       IDELAY_INST: IDELAYE3 
       generic map(
         DELAY_TYPE => "VAR_LOAD",
         DELAY_FORMAT => "COUNT",
         UPDATE_MODE => "ASYNC",
         DELAY_SRC => "IDATAIN",
-        CASCADE => "None",
-        REFCLK_FREQUENCY => 200.0
+        CASCADE => "NONE",
+        REFCLK_FREQUENCY => 300.0,
+        SIM_DEVICE => SIM_DEVICE
       )
       port map(
         CLK => sample_clk,

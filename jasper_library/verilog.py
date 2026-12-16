@@ -7,6 +7,8 @@ at some point.
 
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from math import ceil, floor, log
 import logging
 import inspect
@@ -16,6 +18,42 @@ import pdb
 from yellow_blocks.yellow_block_typecodes import *
 
 logger = logging.getLogger('jasper.verilog')
+
+_peripheral_scope = ContextVar('peripheral_scope', default=None)
+
+
+@contextmanager
+def peripheral_scope(top, block, owners):
+    """Attribute model-derived declarations, including child bus interfaces, to their block."""
+    token = _peripheral_scope.set((top, block, owners))
+    try:
+        yield
+    finally:
+        _peripheral_scope.reset(token)
+
+
+def _claim_peripheral_name(module, kind, name):
+    scope = _peripheral_scope.get()
+    if scope is None:
+        return
+    top, block, owners = scope
+    if kind == 'register':
+        stem = block.unique_name
+        namespace = 'register'
+    elif module is top:
+        stem = block.name if kind == 'port' and name == block.name else block.fullname
+        namespace = 'HDL'
+    else:
+        return
+    # BSP instances and buses are intentionally revisited by multiple blocks.
+    # Only identifiers derived from this peripheral's own name are exclusive.
+    if name != stem and not name.startswith(stem + '_'):
+        return
+    path = block.gateway_source_path
+    previous = owners.setdefault((namespace, name), path)
+    if previous != path:
+        raise ValueError("Peripheral %s %r is shared by %r and %r" % (kind, name, previous, path))
+
 
 class ImmutableWithComments(object):
     """
@@ -961,6 +999,7 @@ class VerilogModule(object):
         :param comment: Use this to add a comment string which will end up in the generated verilog
         """
         name = name.rstrip(' ')
+        _claim_peripheral_name(self, 'port', name)
         # Catch cases where we don't want to infer either a parent port or signal declaration
         if (signal == '') or (signal is None):
             # port is not connected
@@ -1057,6 +1096,7 @@ class VerilogModule(object):
 
         You may add a comment that will end up in the generated verilog.
         """
+        _claim_peripheral_name(self, 'instance', name)
         new_inst = VerilogModule(name=entity, comment=comment)
         # check every nested dictionary to see if name is in it
         key = self.search_dict_for_name(self.instances, name)
@@ -1452,6 +1492,7 @@ class VerilogModule(object):
         This function returns the WbDevice object, so the caller can mess with it's memory map
         if they so desire.
         """
+        _claim_peripheral_name(self, 'register', regname)
         if regname in [wb_dev.regname for wb_dev in self.wb_devices]:
             return
         else:
@@ -1529,6 +1570,7 @@ class VerilogModule(object):
 
         """
 
+        _claim_peripheral_name(self, 'register', regname)
         if regname in [axi_dev.regname for axi_dev in self.axi4lite_devices]:
             return
         else:
@@ -1579,6 +1621,7 @@ class VerilogModule(object):
         This function returns the AXI4LiteDevice object, so the caller can mess with it's memory map
         if they so desire.
         """
+        _claim_peripheral_name(self, 'register', regname)
         if regname in [axi_dev.regname for axi_dev in self.rfdc_devices]:
             return
         else:
@@ -1597,6 +1640,7 @@ class VerilogModule(object):
         This function returns the AXI4LiteDevice object, so the caller can mess with it's memory map
         if they so desire.
         """
+        _claim_peripheral_name(self, 'register', regname)
         if regname in [axi_dev.regname for axi_dev in self.xil_axi4lite_devices]:
             return
         else:

@@ -82,6 +82,7 @@ module i2c_master_top(
 
 	// parameters
 	parameter ARST_LVL = 1'b0; // asynchronous reset level
+	parameter WB_PULSED = 1'b0; // Jasper presents CYC/STB for one clock
 
 	//
 	// inputs & outputs
@@ -155,11 +156,46 @@ module i2c_master_top(
 	wire rst_i = arst_i ^ ARST_LVL;
 
 	// generate wishbone signals
-	wire wb_wacc = wb_we_i & wb_ack_o;
+	wire wb_active = wb_cyc_i & wb_stb_i;
+	wire wb_request = wb_active & ~wb_ack_o;
+	wire wb_wacc;
+	wire [2:0] wb_write_addr;
+	wire [7:0] wb_write_data;
+	assign wb_err_o = 1'b0;
+
+	generate
+	  if (WB_PULSED) begin : pulsed_wb
+	    reg write_selected;
+	    reg [2:0] write_addr;
+	    reg [7:0] write_data;
+
+	    // Save the selected write and its payload while the pulse is active.
+	    always @(posedge wb_clk_i or negedge rst_i)
+	      if (!rst_i)
+	        {write_selected, write_addr, write_data} <= 12'b0;
+	      else if (wb_rst_i)
+	        {write_selected, write_addr, write_data} <= 12'b0;
+	      else if (wb_request)
+	        {write_selected, write_addr, write_data} <= {wb_we_i & wb_sel_i[0], addr_int, wb_dat_i[7:0]};
+
+	    assign wb_wacc = wb_ack_o & write_selected;
+	    assign wb_write_addr = write_addr;
+	    assign wb_write_data = write_data;
+	  end else begin : classic_wb
+	    assign wb_wacc = wb_ack_o & wb_active & wb_we_i & wb_sel_i[0];
+	    assign wb_write_addr = addr_int;
+	    assign wb_write_data = wb_dat_i[7:0];
+	  end
+	endgenerate
 
 	// generate acknowledge output signal
-	always @(posedge wb_clk_i)
-	  wb_ack_o <= #1 wb_cyc_i & wb_stb_i & ~wb_ack_o; // because timing is always honored
+	always @(posedge wb_clk_i or negedge rst_i)
+	  if (!rst_i)
+	    wb_ack_o <= #1 1'b0;
+	  else if (wb_rst_i)
+	    wb_ack_o <= #1 1'b0;
+	  else
+	    wb_ack_o <= #1 wb_request;
 
 	// assign DAT_O
 	always @(posedge wb_clk_i)
@@ -193,11 +229,11 @@ module i2c_master_top(
 	    end
 	  else
 	    if (wb_wacc)
-	      case (addr_int) // synopsys parallel_case
-	         3'b000 : prer [ 7:0] <= #1 wb_dat_i[7:0];
-	         3'b001 : prer [15:8] <= #1 wb_dat_i[7:0];
-	         3'b010 : ctr         <= #1 wb_dat_i[7:0];
-	         3'b011 : txr         <= #1 wb_dat_i[7:0];
+	      case (wb_write_addr) // synopsys parallel_case
+	         3'b000 : prer [ 7:0] <= #1 wb_write_data;
+	         3'b001 : prer [15:8] <= #1 wb_write_data;
+	         3'b010 : ctr         <= #1 wb_write_data;
+	         3'b011 : txr         <= #1 wb_write_data;
 	         default: ;
 	      endcase
 
@@ -207,11 +243,8 @@ module i2c_master_top(
 	    cr <= #1 8'h0;
 	  else if (wb_rst_i)
 	    cr <= #1 8'h0;
-	  else if (wb_wacc)
-	    begin
-	        if (core_en & (addr_int == 3'b100) )
-	          cr <= #1 wb_dat_i[7:0];
-	    end
+	  else if (wb_wacc && core_en && (wb_write_addr == 3'b100))
+	    cr <= #1 wb_write_data;
 	  else
 	    begin
 	        if (done | i2c_al)

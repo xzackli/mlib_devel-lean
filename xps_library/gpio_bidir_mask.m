@@ -20,6 +20,18 @@
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+if ~(isnumeric(bitwidth) || islogical(bitwidth)) || ~isscalar(bitwidth) || ~isreal(bitwidth)
+    error('Bidirectional GPIO requires a positive integer bitwidth.');
+end
+bitwidth = double(bitwidth);
+if ~isfinite(bitwidth) || bitwidth < 1 || bitwidth ~= fix(bitwidth)
+    error('Bidirectional GPIO requires a positive integer bitwidth.');
+end
+if numel(bit_index) ~= bitwidth
+    error('Bidirectional GPIO bitwidth %d requires %d pin indices; got %d.', ...
+        bitwidth, bitwidth, numel(bit_index));
+end
+
 % Disable link
 set_param(gcb, 'LinkStatus', 'inactive');
 
@@ -45,9 +57,6 @@ gateway_ins = find_system(gcb, ...
 % set number of bits for the Convert block    
 convert_blkHandle = getSimulinkBlockHandle([gcb, '/Convert']);
 set_param(convert_blkHandle, 'n_bits', num2str(bitwidth));
-if length(bit_index) ~= bitwidth
-    errordlg('Bit index does not have the same number of elements as the I/O bitwidth. When using bitwidths greater than one, you should specify a vector of bit indices to use.');
-end
 
 %rename the gateway outs
 for i =1:length(gateway_outs)

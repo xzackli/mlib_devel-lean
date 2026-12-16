@@ -520,7 +520,7 @@ class rfdc(YellowBlock):
             bd_inst.add_port('vin{:d}{:d}_n'.format(tidx, n_aidx), 'vin{:d}{:d}_n'.format(tidx, n_aidx),  dir='in', parent_port=True)
             # maxis data ports
             if a.mixer_type != 'Off' and a.mixer_type != False: # only add slices that aren't odd and in a IQ->IQ config
-              bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, n_aidx),  '{:s}_m{:d}{:d}_axis_tdata'.format(self.fullname, tidx, n_aidx), width=data_width)
+              bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, n_aidx),  self.gateway_name('m{:d}{:d}_axis_tdata'.format(tidx, n_aidx), clean_stem=True), width=data_width)
               bd_inst.add_port('m{:d}{:d}_axis_tready'.format(tidx, n_aidx), "1'b1",)
               bd_inst.add_port('m{:d}{:d}_axis_tvalid'.format(tidx, n_aidx), 'm{:d}{:d}_axis_tvalid'.format(tidx, n_aidx))
           else: # Dual tile architecture
@@ -531,23 +531,26 @@ class rfdc(YellowBlock):
             bd_inst.add_port('vin{:d}_{:d}{:d}_n'.format(tidx, 2*n_aidx, 2*n_aidx+1), 'vin{:d}_{:d}{:d}_n'.format(tidx, 2*n_aidx, 2*n_aidx+1), dir='in', parent_port=True)
             # maxis ports-dual architecture rfsocs the I/Q streams are output on seperate maxis interfaces needing different rules depending on the configuration
             if a.digital_output == 'Real':
-              bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx),  '{:s}_m{:d}{:d}_axis_tdata'.format(self.fullname, tidx, 2*n_aidx), width=data_width)
+              bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx),  self.gateway_name('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx), clean_stem=True), width=data_width)
               bd_inst.add_port('m{:d}{:d}_axis_tready'.format(tidx, 2*n_aidx), "1'b1",)
               bd_inst.add_port('m{:d}{:d}_axis_tvalid'.format(tidx, 2*n_aidx), 'm{:d}{:d}_axis_tvalid'.format(tidx, n_aidx))
             else: # digital mode is I/Q
               if a.mixer_mode == 'Real -> I/Q':
                 # I data
-                bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx),  '{:s}_m{:d}{:d}_axis_tdata'.format(self.fullname, tidx, 2*n_aidx), width=data_width)
+                bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx),  self.gateway_name('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx), clean_stem=True), width=data_width)
                 bd_inst.add_port('m{:d}{:d}_axis_tready'.format(tidx, 2*n_aidx), "1'b1",)
                 bd_inst.add_port('m{:d}{:d}_axis_tvalid'.format(tidx, 2*n_aidx), 'm{:d}{:d}_axis_tvalid'.format(tidx, n_aidx))
                 # Q data
-                bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx+1),  '{:s}_m{:d}{:d}_axis_tdata'.format(self.fullname, tidx, 2*n_aidx+1), width=data_width)
+                bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx+1),  self.gateway_name('m{:d}{:d}_axis_tdata'.format(tidx, 2*n_aidx+1), clean_stem=True), width=data_width)
                 bd_inst.add_port('m{:d}{:d}_axis_tready'.format(tidx, 2*n_aidx+1), "1'b1",)
                 bd_inst.add_port('m{:d}{:d}_axis_tvalid'.format(tidx, 2*n_aidx+1), 'm{:d}{:d}_axis_tvalid'.format(tidx, n_aidx))
-              else: # mixer mode is 'I/Q -> I/Q'
-                # in this case ADC 1 better be also set or we are in trouble so here we are assuming that the logic is correct and that
-                # enabled adcs is both [0, 1]
-                bd_inst.add_port('m{:d}{:d}_axis_tdata'.format(tidx, n_aidx),  '{:s}_m{:d}{:d}_axis_tdata'.format(self.fullname, tidx, n_aidx), width=data_width)
+              else: # I/Q -> I/Q uses a pair of ADC slices.
+                stream = 'm{:d}{:d}_axis_tdata'.format(tidx, n_aidx)
+                # The mask can omit the unused odd slice paired with an I/Q mixer.
+                unused_pair = (n_aidx == 1 and a.mixer_mode != 'I/Q -> I/Q'
+                               and self.adcs[2*tidx].mixer_mode == 'I/Q -> I/Q')
+                net = self.gateway_name(stream, clean_stem=True, optional=unused_pair)
+                bd_inst.add_port(stream, net, width=data_width)
                 bd_inst.add_port('m{:d}{:d}_axis_tready'.format(tidx, n_aidx), "1'b1",)
                 bd_inst.add_port('m{:d}{:d}_axis_tvalid'.format(tidx, n_aidx), 'm{:d}{:d}_axis_tvalid'.format(tidx, n_aidx))
           """
@@ -558,14 +561,14 @@ class rfdc(YellowBlock):
             for p in self.adc_rts_o:
               if self.adc_tile_arch == 'QT':
                 rts_port_name = 'adc{:d}{:d}_{:s}'.format(tidx, n_aidx, p)
-                rts_net_name  = '{:s}_adc{:d}{:d}_{:s}'.format(self.fullname, tidx, n_aidx, p)
+                rts_net_name  = self.gateway_name(rts_port_name, clean_stem=True)
               else:
                 rts_port_name = 'adc{:d}_{:s}_{:s}'.format(tidx, ('01' if n_aidx==0 else '23'), p)
-                rts_net_name = '{:s}_adc{:d}_{:s}_{:s}'.format(self.fullname, tidx, ('01' if n_aidx == 0 else '23'), p)
+                rts_net_name = self.gateway_name(rts_port_name, clean_stem=True)
 
               """ add synchronizer for port signals orginating from a different domain """
               if p in ['over_threshold1', 'over_threshold2']:
-                rts_cdc_wire = rts_net_name+"_cdc_sync"
+                rts_cdc_wire = self.fullname + '_' + rts_port_name + '_cdc_sync'
                 cdc_mod  = 'xpm_cdc_single'
                 cdc_inst = top.get_instance(entity=cdc_mod, name=(rts_port_name+"_cdc_sync"))
 
@@ -586,21 +589,21 @@ class rfdc(YellowBlock):
             for p in self.adc_rts_i:
               if self.adc_tile_arch == 'QT':
                 rts_port_name = 'adc{:d}{:d}_{:s}'.format(tidx, n_aidx, p)
-                rts_net_name  = '{:s}_adc{:d}{:d}_{:s}'.format(self.fullname, tidx, n_aidx, p)
+                rts_net_name  = self.gateway_name(rts_port_name, clean_stem=True)
                 # bd_inst.add_port('adc{:d}{:d}_{:s}'.format(tidx, n_aidx, p), '{:s}_adc{:d}{:d}_{:s}'.format(self.fullname, tidx, n_aidx, p), width=1)
               else:
                 if p == "pl_event":
                   rts_port_name = 'adc{:d}{:d}_{:s}'.format(tidx, n_aidx, p)
-                  rts_net_name  = '{:s}_adc{:d}{:d}_{:s}'.format(self.fullname, tidx, n_aidx, p)
+                  rts_net_name  = self.gateway_name(rts_port_name, clean_stem=True)
                   #bd_inst.add_port('adc{:d}{:d}_{:s}'.format(tidx, n_aidx, p), '{:s}_adc{:d}{:d}_{:s}'.format(self.fullname, tidx, n_aidx, p), width=1)
                 elif p == "clear_or" or p == "clear_ov":
                   rts_port_name = 'adc{:d}_{:s}_{:s}'.format(tidx, ('01' if n_aidx==0 else '23'), p)
-                  rts_net_name  = '{:s}_adc{:d}_{:s}_{:s}'.format(self.fullname, tidx, ('01' if n_aidx == 0 else '23'), p)
+                  rts_net_name  = self.gateway_name(rts_port_name, clean_stem=True)
                   #bd_inst.add_port('adc{:d}_{:s}_{:s}'.format(tidx, ('01' if n_aidx==0 else '23'), p), '{:s}_adc{:d}_{:s}_{:s}'.format(self.fullname, tidx, ('01' if n_aidx == 0 else '23'), p), width=1)
 
               """ add synchronizer for port signals destined for a different domain """
               if p == "pl_event": # pl_event destination clock is clk_adcX
-                rts_cdc_wire = rts_net_name+"_cdc_sync"
+                rts_cdc_wire = self.fullname + '_' + rts_port_name + '_cdc_sync'
                 cdc_mod  = 'xpm_cdc_single'
                 cdc_inst = top.get_instance(entity=cdc_mod, name=(rts_port_name+"_cdc_sync"))
 
@@ -615,7 +618,7 @@ class rfdc(YellowBlock):
 
                 bd_inst.add_port(rts_port_name, rts_cdc_wire, width=1)
               elif p in ["clear_or", "clear_ov"]: # clear sticky signals destination is axi4lite clock
-                rts_cdc_wire = rts_net_name+"_cdc_sync"
+                rts_cdc_wire = self.fullname + '_' + rts_port_name + '_cdc_sync'
                 cdc_mod  = 'xpm_cdc_single'
                 cdc_inst = top.get_instance(entity=cdc_mod, name=(rts_port_name+"_cdc_sync"))
 
@@ -634,13 +637,13 @@ class rfdc(YellowBlock):
 
       """ gen 3 parts have an additional input/output, one per enabled tile """
       if self.blk['ADCRTS'] and self.gen > 1 and self.enable_mts_adc:
-        bd_inst.add_port('adc{:d}_{:s}'.format(tidx, 'sysref_gate'), '{:s}_adc{:d}_{:s}'.format(self.fullname, tidx, 'sysref_gate'), width=1)
+        bd_inst.add_port('adc{:d}_{:s}'.format(tidx, 'sysref_gate'), self.gateway_name('adc{:d}_sysref_gate'.format(tidx), clean_stem=True), width=1)
 
         """ add synchronizer for sync_out """
         rts_port_name = 'adc{:d}_{:s}'.format(tidx, 'sync_out')
-        rts_net_name  = '{:s}_adc{:d}_{:s}'.format(self.fullname, tidx, 'sync_out')
+        rts_net_name  = self.gateway_name(rts_port_name, clean_stem=True)
 
-        rts_cdc_wire = rts_net_name+"_cdc_sync"
+        rts_cdc_wire = self.fullname + '_' + rts_port_name + '_cdc_sync'
         cdc_mod  = 'xpm_cdc_single'
         cdc_inst = top.get_instance(entity=cdc_mod, name=(rts_port_name+"_cdc_sync"))
 
@@ -694,7 +697,7 @@ class rfdc(YellowBlock):
             bd_inst.add_port('vout{:s}_n'.format(didx), 'vout{:s}_n'.format(didx),  dir='out', parent_port=True)
             # maxis data ports
             if d.mixer_type != 'Off' and d.mixer_type != False: #only add slices that aren't odd and in a IQ->IQ config
-              bd_inst.add_port('s{:s}_axis_tdata'.format(didx), '{:s}_s{:s}_axis_tdata'.format(self.fullname, didx), width=data_width)
+              bd_inst.add_port('s{:s}_axis_tdata'.format(didx), self.gateway_name('s{:s}_axis_tdata'.format(didx), clean_stem=True), width=data_width)
               bd_inst.add_port('s{:s}_axis_tready'.format(didx), "1'b1",)
               bd_inst.add_port('s{:s}_axis_tvalid'.format(didx), 's{:s}_axis_tvalid'.format(didx))
           else: # Dual tile architecture
@@ -707,14 +710,14 @@ class rfdc(YellowBlock):
             # maxis ports-dual architecture rfsocs the I/Q streams are output on seperate maxis interfaces needing different rules depending on the configuration
             if d.analog_output == 'Real':
               # no difference between Real -> Real and I/Q -> Real
-              bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), '{:s}_s{:d}{:d}_axis_tdata'.format(self.fullname, tidx, n_didx), width=data_width)
+              bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), self.gateway_name('s{:d}{:d}_axis_tdata'.format(tidx, n_didx), clean_stem=True), width=data_width)
               bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), "1'b1",)
               bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tvalid'.format(tidx, n_didx))
             else: # analog mode is I/Q
               # mixer mode is 'I/Q -> I/Q'
               # enabled adcs is both [0, 1]
               if d.mixer_type != 'Off' and d.mixer_type != False: #only add the even slices for s_axis ports
-                bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), '{:s}_s{:d}{:d}_axis_tdata'.format(self.fullname, tidx, n_didx), width=data_width)
+                bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), self.gateway_name('s{:d}{:d}_axis_tdata'.format(tidx, n_didx), clean_stem=True), width=data_width)
                 bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), "1'b1",)
                 bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tvalid'.format(tidx, n_didx))
 
