@@ -25,6 +25,7 @@ function bus_constant_init(blk, varargin)
 
   clog('entering bus_constant_init', {log_group, 'trace'});
   defaults = { ...
+    'drawing_revision', 3, ...
     'values', [1 1 1], ...
     'n_bits', [8 8 1], ...
     'bin_pts', [7 0 0], ...
@@ -32,8 +33,6 @@ function bus_constant_init(blk, varargin)
   
   check_mask_type(blk, 'bus_constant');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end %if
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -47,15 +46,40 @@ function bus_constant_init(blk, varargin)
   bin_pts       = get_var('bin_pts', 'defaults', defaults, varargin{:});
   types         = get_var('types', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
+
+  % Use the same exact literals for the drawing and its cache key.
+  literals = arrayfun(@constant_literal, values, 'UniformOutput', false);
+  state_args = {'defaults', defaults, 'constant_literals', literals, varargin{:}};
 
   %default state, do nothing 
   if isempty(values),
+    if same_state(blk, state_args{:}), return, end %if
+    % Clear only the success marker before changing the graph.
+    user_data = get_param(blk, 'UserData');
+    if isstruct(user_data) && isfield(user_data, 'state')
+      user_data.state = [];
+      set_param(blk, 'UserData', user_data);
+    end
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+    save_state(blk, state_args{:});  % Save and back-populate mask parameter values
     clog('exiting bus_constant_init', {log_group, 'trace'});
     return;
   end %if
+
+  if ~all(cellfun(@isvector, {values, n_bits, bin_pts, types}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  literals = reshape(literals, 1, []);
+  n_bits = reshape(n_bits, 1, []);
+  bin_pts = reshape(bin_pts, 1, []);
+  types = reshape(types, 1, []);
+
+  invalid = find(~ismember(types, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid types at lane %d: %g', invalid, types(invalid));
+  end
 
   lenv = length(values); lenb = length(n_bits); lenp = length(bin_pts); lent = length(types);
   in = [lenv, lenb, lenp, lent];  
@@ -63,18 +87,27 @@ function bus_constant_init(blk, varargin)
   comps = unique(in);
   %if have more than 2 unique components or have two but one isn't 1
   if ((length(comps) > 2) | (length(comps) == 2 && comps(1) ~= 1)),
-    clog('conflicting component sizes',{log_group, 'error'});
-    return;
+    error('conflicting component sizes');
   end %if
   
   comp_in = max(in);
 
   %replicate items if needed for a input
-  values    = repmat(values, 1, comp_in/lenv);
+  literals  = repmat(literals, 1, comp_in/lenv);
   n_bits    = repmat(n_bits, 1, comp_in/lenb);
   bin_pts   = repmat(bin_pts, 1, comp_in/lenp);
   types     = repmat(types, 1, comp_in/lent);
   
+  if same_state(blk, state_args{:}), return, end %if
+  % Clear only the success marker before changing the graph.
+  user_data = get_param(blk, 'UserData');
+  if isstruct(user_data) && isfield(user_data, 'state')
+    user_data.state = [];
+    set_param(blk, 'UserData', user_data);
+  end
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
+
   len = length(n_bits);
 
   ypos_tmp = ypos + yinc/2;
@@ -88,7 +121,7 @@ function bus_constant_init(blk, varargin)
     end
 
     reuse_block(blk, ['constant', num2str(index-1)], 'xbsIndex_r4/Constant', ...
-      'const', num2str(values(index)), 'arith_type', arith_type, ...
+      'const', literals{index}, 'arith_type', arith_type, ...
       'n_bits', num2str(n_bits(index)), 'bin_pt', num2str(bin_pts(index)), ...
       'explicit_period', 'on', 'period', '1', ... 
       'Position', [xpos-con_w/2 ypos_tmp-con_d/2 xpos+con_w/2 ypos_tmp+con_d/2]);
@@ -123,10 +156,27 @@ function bus_constant_init(blk, varargin)
   % When finished drawing blocks and lines, remove all unused blocks.
   clean_blocks(blk);
 
-  save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+  save_state(blk, state_args{:});  % Save and back-populate mask parameter values
 
   clog('exiting bus_constant_init', {log_group, 'trace'});
 
 end %function bus_constant_init
 
-
+function literal = constant_literal(value)
+  if isa(value, 'double')
+    literal = mat2str(value, 17);
+  elseif isa(value, 'single')
+    literal = mat2str(double(value), 17);
+  elseif isa(value, 'uint64') || isa(value, 'int64')
+    % Each decimal limb is exact in the legacy MATLAB parser.
+    bits = typecast(value, 'uint64');
+    high = uint32(bitshift(bits, -32));
+    low = uint32(bitand(bits, uint64(4294967295)));
+    literal = sprintf('bitor(bitshift(uint64(%u),32),uint64(%u))', high, low);
+    if isa(value, 'int64')
+      literal = ['typecast(', literal, ',''int64'')'];
+    end
+  else
+    literal = mat2str(value);
+  end
+end

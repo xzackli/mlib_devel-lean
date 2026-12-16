@@ -1,15 +1,13 @@
 function bus_accumulator_init(blk, varargin)
 
   clog('entering bus_accumulator_init', 'trace');
-  defaults = {'reset', 'on', 'enable', 'on', ...
+  defaults = {'drawing_revision', 3, 'reset', 'on', 'enable', 'on', ...
     'n_bits_in', [8 8 8 8], 'bin_pt_in', 0, 'type_in', 1, 'cmplx', 'off', ...
     'n_bits_out', 16, 'overflow', 1, ...
     'misc', 'on'};
   
   check_mask_type(blk, 'bus_accumulator');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -31,14 +29,36 @@ function bus_accumulator_init(blk, varargin)
   overflow    = get_var('overflow', 'defaults', defaults, varargin{:});
   misc        = get_var('misc', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
 
   %default state, do nothing 
   if isempty(n_bits_in),
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_accumulator_init','trace');
     return;
+  end
+
+  if ~all(cellfun(@isvector, {n_bits_in, bin_pt_in, type_in, n_bits_out, overflow}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  validateattributes(n_bits_in, {'numeric', 'logical'}, {'real', 'finite', 'integer', 'positive'}, mfilename, 'n_bits_in');
+  n_bits_in = reshape(double(n_bits_in), 1, []);
+  validateattributes(bin_pt_in, {'numeric', 'logical'}, {'real', 'finite', 'integer'}, mfilename, 'bin_pt_in');
+  bin_pt_in = reshape(double(bin_pt_in), 1, []);
+  type_in = reshape(type_in, 1, []);
+  n_bits_out = reshape(n_bits_out, 1, []);
+  overflow = reshape(overflow, 1, []);
+
+  invalid = find(~ismember(type_in, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_in at lane %d: %g', invalid, type_in(invalid));
+  end
+
+  invalid = find(~ismember(overflow, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid overflow at lane %d: %g', invalid, overflow(invalid));
   end
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -89,6 +109,9 @@ function bus_accumulator_init(blk, varargin)
   end
   
   %replicate items if needed for output
+  if mod(comp, compo) ~= 0
+    error('Output descriptor count (%d) must divide logical lane count (%d)', compo, comp);
+  end
   compo         = comp;
   n_bits_out    = repmat(n_bits_out, 1, comp/lenbo);
   overflow      = repmat(overflow, 1, comp/leno);
@@ -109,6 +132,9 @@ function bus_accumulator_init(blk, varargin)
   clog(['n_bits_out = ',mat2str(n_bits_out)],'bus_accumulator_init_debug');
   clog(['overflow = ',mat2str(overflow)],'bus_accumulator_init_debug');
   clog(['compi = ',num2str(compi), ' compo = ', num2str(compo)],'bus_accumulator_init_debug');
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  begin_bus_redraw(blk, varargin{:});
 
   %%%%%%%%%%%%%%
   %input ports %
@@ -149,7 +175,7 @@ function bus_accumulator_init(blk, varargin)
 
   outputWidth           = mat2str(n_bits_in);
   outputBinaryPt        = mat2str(bin_pt_in);
-  outputArithmeticType  = mat2str(type_in);
+  outputArithmeticType  = mat2str(double(type_in));
 
   ypos_tmp = ypos + acc_d*compi/2;
   reuse_block(blk, 'debus', 'casper_library_flow_control/bus_expand', ...
@@ -235,7 +261,7 @@ function bus_accumulator_init(blk, varargin)
 
     add_line(blk, ['debus/',num2str(index)], [acc_name,'/1']);
     if strcmp(reset, 'on'), add_line(blk, ['rst_expand/',num2str(ceil(index/div))], [acc_name,'/2']); end
-    if strcmp(enable, 'on'), add_line(blk, ['en_expand/',num2str(ceil(index/div))],  [acc_name,'/3']); end
+    if strcmp(enable, 'on'), add_line(blk, ['en_expand/',num2str(ceil(index/div))],  [acc_name,'/',num2str(2 + strcmp(reset, 'on'))]); end
   end
  
   if strcmp(misc, 'on'),

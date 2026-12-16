@@ -33,6 +33,16 @@
 
 function save_state(blk, varargin)
 
+% An optional leading cell array supplies a drawing key independently of the
+% name/value pairs that must remain available to back-populated mask fields.
+separate_key = ~isempty(varargin) && iscell(varargin{1});
+if separate_key
+  state_args = varargin{1};
+  varargin = varargin(2:end);
+else
+  state_args = varargin;
+end
+
 % check varargin contains even number of variables
 if (mod(length(varargin), 2) ~= 0), disp('save_state.m: Non-even parameter list'); return; end;
 	
@@ -41,10 +51,11 @@ struct.parameters = [];
 
 % Only save the state if blk is NOT a library block
 if ~is_library_block(blk)
-  struct.state = hashcell(varargin);
-  % Keep the ordered, evaluated values as well as the legacy hash.
+  struct.state = hashcell(state_args);
+  % Keep the ordered, evaluated values as well as the legacy hash. The snapshot
+  % is the same key list as the hash, so separate-key callers can match.
   struct.state_snapshot_version = 3;
-  struct.state_snapshot = varargin;
+  struct.state_snapshot = state_args;
 end
 
 % Construct struct of parameter values
@@ -52,5 +63,16 @@ for j = 1:length(varargin)/2,
 	struct.parameters = setfield(struct.parameters, varargin{j*2-1}, varargin{j*2});
 end
 
+% A cache hit may still have new values for disabled mask parameters.
+if separate_key && strcmp(get_param(blk,'UserDataPersistent'),'on')
+  previous = get_param(blk,'UserData');
+  % isequaln compares numeric values across classes. Preserve mask classes too,
+  % and require same_state's typed snapshot match so a class-only key change
+  % is still written.
+  if isequaln(previous, struct) && same_state(blk, state_args{:}) && all(cellfun(@(name) ...
+      strcmp(class(previous.parameters.(name)), class(struct.parameters.(name))), varargin(1:2:end)))
+    return;
+  end
+end
 set_param(blk,'UserData', struct);
 set_param(blk,'UserDataPersistent','on');

@@ -3,6 +3,7 @@ function bus_relational_init(blk, varargin)
   clog('entering bus_relational_init', 'trace');
   
   defaults = { ...
+    'drawing_revision', 3, ...
     'n_bits_a', [8 8] ,  'bin_pt_a',     [0],   'type_a',   1, ...
     'n_bits_b', [8]  ,  'bin_pt_b',     [0],   'type_b',   1, ...
     'mode', 'a=b', 'csp_latency', 1, 'en', 'off', 'misc', 'off', ...
@@ -10,8 +11,6 @@ function bus_relational_init(blk, varargin)
   
   check_mask_type(blk, 'bus_relational');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -33,16 +32,44 @@ function bus_relational_init(blk, varargin)
   mode              = get_var('mode', 'defaults', defaults, varargin{:});
   en		    = get_var('en', 'defaults', defaults, varargin{:});
  
-  delete_lines(blk);
 
   %default state, do nothing 
-  if n_bits_a <= 0 | n_bits_b <= 0,
+  if isempty(n_bits_a) || isempty(n_bits_b) || ...
+      all(n_bits_a(:) <= 0) || all(n_bits_b(:) <= 0),
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    % Clear only the success marker before changing the graph.
+    user_data = get_param(blk, 'UserData');
+    if isstruct(user_data) && isfield(user_data, 'state')
+      user_data.state = [];
+      set_param(blk, 'UserData', user_data);
+    end
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_relational_init','trace');
     return;
   end
  
+  if ~all(cellfun(@isvector, {n_bits_a, bin_pt_a, type_a, n_bits_b, bin_pt_b, type_b}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  n_bits_a = reshape(n_bits_a, 1, []);
+  bin_pt_a = reshape(bin_pt_a, 1, []);
+  type_a = reshape(type_a, 1, []);
+  n_bits_b = reshape(n_bits_b, 1, []);
+  bin_pt_b = reshape(bin_pt_b, 1, []);
+  type_b = reshape(type_b, 1, []);
+
+  invalid = find(~ismember(type_a, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_a at lane %d: %g', invalid, type_a(invalid));
+  end
+  invalid = find(~ismember(type_b, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_b at lane %d: %g', invalid, type_b(invalid));
+  end
+
   lenba = length(n_bits_a); lenpa = length(bin_pt_a); lenta = length(type_a);
   a = [lenba, lenpa, lenta];  
 
@@ -52,8 +79,7 @@ function bus_relational_init(blk, varargin)
   comps = unique([a, b]);
   %if have more than 2 unique components or have two but one isn't 1
   if ((length(comps) > 2) | (length(comps) == 2 && comps(1) ~= 1)),
-    clog('conflicting component sizes','error');
-    return;
+    error('conflicting component sizes');
   end
 
   %determine number of components from clues   
@@ -69,6 +95,16 @@ function bus_relational_init(blk, varargin)
   n_bits_b    = repmat(n_bits_b, 1, compb/lenbb);
   bin_pt_b    = repmat(bin_pt_b, 1, compb/lenpb);
   type_b      = repmat(type_b, 1, compb/lentb);
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  % Clear only the success marker before changing the graph.
+  user_data = get_param(blk, 'UserData');
+  if isstruct(user_data) && isfield(user_data, 'state')
+    user_data.state = [];
+    set_param(blk, 'UserData', user_data);
+  end
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   %%%%%%%%%%%%%%%
   % input ports %
@@ -106,9 +142,9 @@ function bus_relational_init(blk, varargin)
   
   reuse_block(blk, 'a_debus', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of arbitrary size', ...
-    'outputWidth', ['[',num2str(n_bits_a),']'], ...
-    'outputBinaryPt', ['[',num2str(bin_pt_a),']'], ...
-    'outputArithmeticType', ['[',num2str(type_a),']'], ...
+    'outputWidth', ['[', num2str(n_bits_a), ']'], ...
+    'outputBinaryPt', ['[', num2str(bin_pt_a), ']'], ...
+    'outputArithmeticType', ['[', num2str(type_a), ']'], ...
     'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
     'Position', [xpos-bus_expand_w/2 ypos_tmp-op_d*compa/2 xpos+bus_expand_w/2 ypos_tmp+op_d*compa/2]);
@@ -118,9 +154,9 @@ function bus_relational_init(blk, varargin)
   
   reuse_block(blk, 'b_debus', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of arbitrary size', ...
-    'outputWidth', ['[',num2str(n_bits_b),']'], ...
-    'outputBinaryPt', ['[',num2str(bin_pt_b),']'], ...
-    'outputArithmeticType', ['[',num2str(type_b),']'], ...
+    'outputWidth', ['[', num2str(n_bits_b), ']'], ...
+    'outputBinaryPt', ['[', num2str(bin_pt_b), ']'], ...
+    'outputArithmeticType', ['[', num2str(type_b), ']'], ...
     'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
     'Position', [xpos-bus_expand_w/2 ypos_tmp-op_d*compb/2 xpos+bus_expand_w/2 ypos_tmp+op_d*compb/2]);

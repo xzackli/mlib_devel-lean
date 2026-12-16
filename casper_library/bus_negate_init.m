@@ -3,6 +3,7 @@ function bus_negate_init(blk, varargin)
   clog('entering bus_negate_init', 'trace');
   
   defaults = { ...
+    'drawing_revision', 4, ...
     'n_bits_in',  [8 8 8], 'bin_pt_in', 8 , 'cmplx', 'off', ...
     'floating_point', 'off', ...
     'float_type', 'single', ...
@@ -14,8 +15,6 @@ function bus_negate_init(blk, varargin)
   
   check_mask_type(blk, 'bus_negate');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -38,33 +37,43 @@ function bus_negate_init(blk, varargin)
   latency           = get_var('csp_latency', 'defaults', defaults, varargin{:});
   misc              = get_var('misc', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
 
-  if float_type == 2
-    float_type_sel = 'custom';
-  else
-    float_type_sel = 'single';
-    %exp_width = 8;
-    %frac_width = 24;
+  floating_point = strcmp(floating_point, 'on') || isequal(floating_point, 1);
+  % The canonical template has zero width but supplies floating-point defaults to instances.
+  if floating_point && strcmp(blk, 'casper_library_bus/bus_negate') && ...
+      is_library_block(blk) && ~any(n_bits_in(:) ~= 0)
+    floating_point = false;
   end
-  
-  if floating_point == 1
-    float_en = 'on';
-    %n_bits_in = repmat((exp_width+frac_width),1,n_vectors);
+  if floating_point
+    validateattributes(n_vectors, {'numeric', 'logical'}, {'scalar', 'integer', 'positive', 'finite'}, ...
+      mfilename, 'n_vectors');
+    n_vectors = double(n_vectors);
+    [float_width, ~, frac_width] = bus_float_format(float_type, exp_width, frac_width);
+    n_bits_in = repmat(float_width, 1, n_vectors);
     bin_pt_in = 0;
-  else
-    float_en = 'off';  
   end
 
-
-  
-  
- %default state, do nothing 
-  if n_bits_in == 0,
+  %default state, do nothing
+  if ~floating_point && (isempty(n_bits_in) || all(n_bits_in(:) == 0)),
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_negate_init','trace');
     return;
+  end
+
+  if ~all(cellfun(@isvector, {n_bits_in, bin_pt_in})) || ...
+      (~isempty(overflow) && ~isvector(overflow))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  n_bits_in = reshape(n_bits_in, 1, []);
+  bin_pt_in = reshape(bin_pt_in, 1, []);
+  overflow = reshape(overflow, 1, []);
+
+  invalid = find(~ismember(overflow, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid overflow at lane %d: %g', invalid, overflow(invalid));
   end
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -77,9 +86,6 @@ function bus_negate_init(blk, varargin)
   compi = unique_i(length(unique_i));
 
   leno = length(overflow);
-  o = [leno];
-  unique_o = unique(o);
-  compo = unique_o(length(unique_o));
 
   too_many_i = length(unique_i) > 2;
   conflict_i = (length(unique_i) == 2) && (unique_i(1) ~= 1);
@@ -88,13 +94,10 @@ function bus_negate_init(blk, varargin)
     clog('conflicting component number for input bus', 'error');
   end
 
-  too_many_o = length(unique_o) > 2;
-  conflict_o = (length(unique_o) == 2) && (unique_o(1) ~= 1);
-  if too_many_o | conflict_o,
-    error('conflicting component number for output bus');
-    clog('conflicting component number for output bus', 'error');
+  if leno == 0 || mod(compi, leno) ~= 0
+    error('Overflow policy count (%d) must divide logical lane count (%d)', leno, compi);
   end
-  
+
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
   % autocomplete input lists where necessary %
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -128,6 +131,9 @@ function bus_negate_init(blk, varargin)
   clog(['n_bits_in = ',mat2str(n_bits_in)],'bus_negate_init_debug');
   clog(['overflow = ',mat2str(overflow)],'bus_negate_init_debug');
   clog(['compi = ',num2str(compi), ' compo = ', num2str(compo)],'bus_negate_init_debug');
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  begin_bus_redraw(blk, varargin{:});
 
   %%%%%%%%%%%%%%%
   % input ports %
@@ -200,7 +206,7 @@ function bus_negate_init(blk, varargin)
           'precision', 'Full', ...
           'n_bits', num2str(n_bits_in(index)), 'bin_pt', num2str(bin_pt_in(index)), ...
           'arith_type', 'Signed', ...
-          'overflow', of, 'quantization', 'Truncate', 'latency', 'csp_latency', ...  
+          'overflow', of, 'quantization', 'Truncate', 'latency', num2str(latency), ...
           'Position', position);           
       
          add_line(blk, ['debus/',num2str(index)], [reintp_in_name,'/1']);
@@ -211,7 +217,7 @@ function bus_negate_init(blk, varargin)
           'precision', 'User Defined', ...
           'n_bits', num2str(n_bits_in(index)), 'bin_pt', num2str(bin_pt_in(index)), ...
           'arith_type', 'Signed', ...
-          'overflow', of, 'quantization', 'Truncate', 'latency', 'csp_latency', ...  
+          'overflow', of, 'quantization', 'Truncate', 'latency', num2str(latency), ...
           'Position', position);        
     
         add_line(blk, ['debus/',num2str(index)], [neg_name,'/1']);
@@ -225,7 +231,7 @@ function bus_negate_init(blk, varargin)
 
   if strcmp(misc, 'on'),
     reuse_block(blk, 'dmisc', 'xbsIndex_r4/Delay', ...
-      'latency', 'csp_latency', ...
+      'latency', num2str(latency), ...
       'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
     add_line(blk, 'misci/1', 'dmisc/1');
     ypos_tmp = ypos_tmp + neg_d;

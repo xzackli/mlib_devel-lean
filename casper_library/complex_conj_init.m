@@ -29,6 +29,7 @@ function complex_conj_init(blk, varargin)
   % in defaults so that same_state will return false for blocks drawn prior to
   % adding reg_retiming='on' to some of the underlying Delay blocks.
   defaults = { ...
+    'drawing_revision', 3, ...
     'n_inputs', 1, ...
     'n_bits', 18, ...
     'bin_pt', 17, ...
@@ -43,7 +44,6 @@ function complex_conj_init(blk, varargin)
 
   if same_state(blk, 'defaults', defaults, varargin{:}), return, end
   check_mask_type(blk, 'complex_conj');
-  munge_block(blk, varargin{:});
 
   % Retrieve values from mask fields.
   n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -56,45 +56,58 @@ function complex_conj_init(blk, varargin)
   latency           = get_var('csp_latency', 'defaults', defaults, varargin{:});
   overflow          = get_var('overflow', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
-
-  if float_type == 2
-    float_type_sel = 'custom';
-  else
-    float_type_sel = 'single';
-    exp_width = 8;
-    frac_width = 24;
-  end
-  
-  if floating_point == 1
-    float_en = 'on';
-    n_bits = (exp_width+frac_width);
-    bin_pt = 0;
-  else
-    float_en = 'off';  
-  end
- 
-  
-  %default setup for library
-  if n_inputs == 0,
+  validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'n_inputs');
+  n_inputs = double(n_inputs);
+  if n_inputs == 0
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});
     clog('exiting complex_conj_init',{'trace','complex_conj_init_debug'});
     return;
   end
-  
+
+  if strcmp(floating_point, 'on') || isequal(floating_point, 1)
+    [component_width, exp_width, frac_width, float_type_sel] = bus_float_format(float_type, exp_width, frac_width);
+    float_en = 'on';
+    bin_pt = 0;
+  else
+    validateattributes(n_bits, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+      mfilename, 'n_bits');
+    component_width = double(n_bits);
+    if islogical(bin_pt)
+      bin_pt = double(bin_pt);
+    end
+    validateattributes(bin_pt, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '<=', component_width}, ...
+      mfilename, 'bin_pt');
+    float_en = 'off';
+    float_type_sel = 'single';
+    exp_width = 8;
+    frac_width = 24;
+  end
+  validateattributes(latency, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'csp_latency');
+  switch overflow
+    case 'Wrap', of = '0';
+    case 'Saturate', of = '1';
+    case 'Flag as error', of = '2';
+    otherwise, error('Invalid conjugator overflow mode');
+  end
+  div_size = mat2str(repmat(component_width, 1, 2*n_inputs));
+  begin_bus_redraw(blk, varargin{:});
+
   reuse_block(blk, 'z', 'built-in/Inport', 'Port', '1', 'Position', [10 92 40 108]);
 
   %move real and imaginary parts from multiple streams to be next to each other
   reuse_block(blk, 'munge_in', 'casper_library_flow_control/munge', ...
           'divisions', num2str(2*n_inputs), ...
-          'div_size', mat2str(repmat(n_bits, 1, 2*n_inputs)), ...
-          'order', mat2str([[0:2:(n_inputs-1)*2],[1:2:(n_inputs-1)*2+1]]), ...
+          'div_size', div_size, ...
+          'order', mat2str([0:2:2*n_inputs-2, 1:2:2*n_inputs-1]), ...
           'Position', [70 87 110 113]);
   add_line(blk,'z/1','munge_in/1');
 
   reuse_block(blk, 'bus_expand', 'casper_library_flow_control/bus_expand', ...
-          'mode', 'divisions of equal size', 'outputNum', '2', 'outputWidth', num2str(n_bits*n_inputs), ...
+          'mode', 'divisions of equal size', 'outputNum', '2', 'outputWidth', num2str(component_width*n_inputs), ...
           'outputBinaryPt', '0', 'outputArithmeticType', '0', ...
           'Position', [140 52 190 148]);
   add_line(blk,'munge_in/1','bus_expand/1');
@@ -105,14 +118,9 @@ function complex_conj_init(blk, varargin)
           'Position', [230 59 290 91]);
   add_line(blk,'bus_expand/1','real_delay/1');
 
-  if strcmp(overflow, 'Wrap'), of = '0';
-  elseif strcmp(overflow, 'Saturate'), of = '1';
-  elseif strcmp(overflow, 'Flag as error'), of = '2';
-  else %TODO
-  end
-
   reuse_block(blk, 'imag_negate', 'casper_library_bus/bus_negate', ...
-          'n_bits_in', mat2str(repmat(n_bits, 1, n_inputs)), 'bin_pt_in', num2str(bin_pt), ...3
+          'n_bits_in', mat2str(repmat(component_width, 1, n_inputs)), 'bin_pt_in', num2str(bin_pt), ...
+          'n_vectors', num2str(n_inputs), ...
           'floating_point', float_en, ...
           'float_type', float_type_sel, ...
           'exp_width', num2str(exp_width), ...
@@ -128,9 +136,9 @@ function complex_conj_init(blk, varargin)
 
   % move real and imaginary parts from multiple streams back
   reuse_block(blk, 'munge_out', 'casper_library_flow_control/munge', ...
-          'divisions', num2str(n_inputs*2), ...
-          'div_size', mat2str(repmat(n_bits, 1, n_inputs*2)), ...
-          'order', mat2str(reshape([[0:(n_inputs-1)];[n_inputs:(n_inputs*2)-1]], 1, n_inputs*2)), ...
+          'divisions', num2str(2*n_inputs), ...
+          'div_size', div_size, ...
+          'order', mat2str(reshape([0:n_inputs-1; n_inputs:2*n_inputs-1], 1, [])), ...
           'Position', [410 87 450 113]);
   add_line(blk,'bus_create/1','munge_out/1');
 

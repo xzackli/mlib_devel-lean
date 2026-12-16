@@ -2,13 +2,12 @@
 function bus_scale_init(blk, varargin)
   clog('entering bus_scale_init', 'trace');
   defaults = { ...
+    'drawing_revision', 3, ...
     'n_bits_in',  [9 9 9 9],  'bin_pt_in',       8 , 'type_in', 1,  'cmplx', 'off', ...
     'scale_factor', -1, 'misc', 'on', ...
   };  
   
   check_mask_type(blk, 'bus_scale');
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -25,14 +24,30 @@ function bus_scale_init(blk, varargin)
   scale_factor    = get_var('scale_factor', 'defaults', defaults, varargin{:});
   misc            = get_var('misc', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
  %default state, do nothing 
   if isempty(n_bits_in),
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_scale_init','trace');
     %error('exiting bus_scale_init');
     return;
+  end
+
+  if ~all(cellfun(@isvector, {n_bits_in, bin_pt_in, type_in, scale_factor}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  validateattributes(n_bits_in, {'numeric', 'logical'}, {'real', 'finite', 'integer', 'positive'}, mfilename, 'n_bits_in');
+  n_bits_in = reshape(double(n_bits_in), 1, []);
+  validateattributes(bin_pt_in, {'numeric', 'logical'}, {'real', 'finite', 'integer'}, mfilename, 'bin_pt_in');
+  bin_pt_in = reshape(double(bin_pt_in), 1, []);
+  type_in = reshape(type_in, 1, []);
+  scale_factor = reshape(scale_factor, 1, []);
+
+  invalid = find(~ismember(type_in, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_in at lane %d: %g', invalid, type_in(invalid));
   end
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -77,6 +92,9 @@ function bus_scale_init(blk, varargin)
   clog(['n_bits_in = ',mat2str(n_bits_in)],'bus_scale_init_debug');
   clog(['compi = ',num2str(compi)],'bus_scale_init_debug');
 
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  begin_bus_redraw(blk, varargin{:});
+
   %%%%%%%%%%%%%%%
   % input ports %
   %%%%%%%%%%%%%%%
@@ -100,7 +118,7 @@ function bus_scale_init(blk, varargin)
 
   outputWidth           = mat2str(n_bits_in);
   outputBinaryPt        = mat2str(bin_pt_in);
-  outputArithmeticType  = mat2str(type_in);
+  outputArithmeticType  = mat2str(double(type_in));
 
   reuse_block(blk, 'debus', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of arbitrary size', ...

@@ -26,12 +26,13 @@ function bus_maddsub_init(blk, varargin)
   clog('entering bus_maddsub_init', {log_group, 'trace'});
   
   defaults = { ...
+    'drawing_revision', 5, ...
     'n_bits_a', [8 8 8 8],  'bin_pt_a', 3, 'type_a', 1, 'cmplx_a', 'off', ...
-    'n_bits_b', [4],        'bin_pt_b', 3, 'type_b', 1, 'replicate_ab', 'on', ...
+    'n_bits_b', [4],        'bin_pt_b', 3, 'type_b', 1, 'replicate_ab', 'on', 'replication_ab', 'on', ...
     'mult_latency', 3, ...
     'multiplier_implementation', 'behavioral HDL', ... 'embedded multiplier core' 'standard core' ...
     'opmode', 'Addition', ...
-    'n_bits_c', [4 4 4 4],  'bin_pt_c', 3, 'type_c', 1, 'replicate_c', 'off', ...
+    'n_bits_c', [4 4 4 4],  'bin_pt_c', 3, 'type_c', 1, 'replicate_c', 'off', 'replication_c', 'off', ...
     'add_implementation', 'fabric core', ... 'behavioral HDL' 'DSP48 core'
     'add_latency', 1, 'async_add', 'on', 'align_c', 'off', ...
     'n_bits_out', 12, 'bin_pt_out', 7, 'type_out', 1, ...
@@ -39,8 +40,6 @@ function bus_maddsub_init(blk, varargin)
   
   check_mask_type(blk, 'bus_maddsub');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -62,7 +61,12 @@ function bus_maddsub_init(blk, varargin)
   type_b                     = get_var('type_b', 'defaults', defaults, varargin{:});
   mult_latency               = get_var('mult_latency', 'defaults', defaults, varargin{:});
   multiplier_implementation  = get_var('multiplier_implementation', 'defaults', defaults, varargin{:});
-  replicate_ab               = get_var('replicate_ab', 'defaults', defaults, varargin{:});
+  if any(strcmp('replicate_ab', varargin(1:2:end)))
+    replicate_ab = get_var('replicate_ab', varargin{:});
+  else
+    replicate_ab = get_var('replication_ab', 'defaults', defaults, varargin{:});
+  end
+  replicate_ab = strcmp(replicate_ab, 'on') || isequal(replicate_ab, 1);
   opmode                     = get_var('opmode', 'defaults', defaults, varargin{:});
   n_bits_c                   = get_var('n_bits_c', 'defaults', defaults, varargin{:});
   bin_pt_c                   = get_var('bin_pt_c', 'defaults', defaults, varargin{:});
@@ -71,7 +75,12 @@ function bus_maddsub_init(blk, varargin)
   add_latency                = get_var('add_latency', 'defaults', defaults, varargin{:});
   async_add                  = get_var('async_add', 'defaults', defaults, varargin{:});
   align_c                    = get_var('align_c', 'defaults', defaults, varargin{:});
-  replicate_c                = get_var('replicate_c', 'defaults', defaults, varargin{:});
+  if any(strcmp('replicate_c', varargin(1:2:end)))
+    replicate_c = get_var('replicate_c', varargin{:});
+  else
+    replicate_c = get_var('replication_c', 'defaults', defaults, varargin{:});
+  end
+  replicate_c = strcmp(replicate_c, 'on') || isequal(replicate_c, 1);
   n_bits_out                 = get_var('n_bits_out', 'defaults', defaults, varargin{:});
   bin_pt_out                 = get_var('bin_pt_out', 'defaults', defaults, varargin{:});
   type_out                   = get_var('type_out', 'defaults', defaults, varargin{:});
@@ -79,24 +88,88 @@ function bus_maddsub_init(blk, varargin)
   overflow                   = get_var('overflow', 'defaults', defaults, varargin{:});
   max_fanout                 = get_var('max_fanout', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
 
   %default state, do nothing 
-  if (~isempty(find([n_bits_a, n_bits_b, n_bits_c] == 0, 1)))
+  if any(n_bits_a(:) == 0) || any(n_bits_b(:) == 0) || any(n_bits_c(:) == 0)
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_maddsub_init', {'trace', log_group});
     return;
   end
 
+  if ~all(cellfun(@isvector, {n_bits_a, bin_pt_a, type_a, n_bits_b, bin_pt_b, type_b, n_bits_c, bin_pt_c, type_c, n_bits_out, bin_pt_out, type_out, overflow, quantization}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  n_bits_a = reshape(n_bits_a, 1, []);
+  bin_pt_a = reshape(bin_pt_a, 1, []);
+  type_a = reshape(type_a, 1, []);
+  n_bits_b = reshape(n_bits_b, 1, []);
+  bin_pt_b = reshape(bin_pt_b, 1, []);
+  type_b = reshape(type_b, 1, []);
+  n_bits_c = reshape(n_bits_c, 1, []);
+  bin_pt_c = reshape(bin_pt_c, 1, []);
+  type_c = reshape(type_c, 1, []);
+  n_bits_out = reshape(n_bits_out, 1, []);
+  bin_pt_out = reshape(bin_pt_out, 1, []);
+  type_out = reshape(type_out, 1, []);
+  overflow = reshape(overflow, 1, []);
+  quantization = reshape(quantization, 1, []);
+
+  invalid = find(~ismember(type_a, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_a at lane %d: %g', invalid, type_a(invalid));
+  end
+  invalid = find(~ismember(type_b, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_b at lane %d: %g', invalid, type_b(invalid));
+  end
+  invalid = find(~ismember(type_c, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_c at lane %d: %g', invalid, type_c(invalid));
+  end
+
+  invalid = find(~ismember(type_out, 0:1), 1);
+  if ~isempty(invalid)
+    error('Invalid type_out at lane %d: %g', invalid, type_out(invalid));
+  end
+  invalid = find(~ismember(overflow, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid overflow at lane %d: %g', invalid, overflow(invalid));
+  end
+  invalid = find(~ismember(quantization, 0:1), 1);
+  if ~isempty(invalid)
+    error('Invalid quantization at lane %d: %g', invalid, quantization(invalid));
+  end
+
+  validateattributes(mult_latency, {'numeric', 'logical'}, {'scalar', 'integer', 'nonnegative', 'finite'}, ...
+    mfilename, 'mult_latency');
+  mult_latency = double(mult_latency);
+  validateattributes(add_latency, {'numeric', 'logical'}, {'scalar', 'integer', 'nonnegative', 'finite'}, ...
+    mfilename, 'add_latency');
+  add_latency = double(add_latency);
+  ab_replication_latency = double(replicate_ab);
+  if mult_latency < ab_replication_latency
+    error('mult_latency must include the A/B replication clock');
+  end
+  product_core_latency = mult_latency - ab_replication_latency;
+
+  c_replication_latency = double(replicate_c);
+  c_alignment_latency = 0;
+  if strcmp(align_c, 'on') || isequal(align_c, 1)
+    c_replication_latency = min(c_replication_latency, mult_latency);
+    c_alignment_latency = mult_latency - c_replication_latency;
+  end
+
   %%%%%%%%%%%%%%%%%%%%%%
   % parameter checking %
   %%%%%%%%%%%%%%%%%%%%%%
 
-  if max_fanout < 1
-    clog('Maximum fanout must be 1 or greater', {'error', log_group});
-    error('Maximum fanout must be 1 or greater');
-  end
+  validateattributes(max_fanout, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+    mfilename, 'max_fanout');
+  max_fanout = double(max_fanout);
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
   % check input lists for consistency %
@@ -173,6 +246,9 @@ function bus_maddsub_init(blk, varargin)
   type_c        = repmat(type_c, 1, compc/lentc);
  
   %replicate items if needed for output
+  if mod(comp, compo) ~= 0
+    error('Output descriptor count (%d) must divide result lane count (%d)', compo, comp);
+  end
   compo         = comp;
   n_bits_out    = repmat(n_bits_out, 1, comp/lenbo);
   bin_pt_out    = repmat(bin_pt_out, 1, comp/lenpo);
@@ -186,14 +262,20 @@ function bus_maddsub_init(blk, varargin)
 
   fa = compo/compa;   
   max_fanouta = max_fanout; 
-  dupa = ceil(fa/max_fanouta); 
+  dupa = 1;
+  if replicate_ab
+    dupa = ceil(fa/max_fanouta);
+  end
   compa = compa*dupa; type_a = repmat(type_a, 1, dupa) ;
   n_bits_a = repmat(n_bits_a, 1, dupa); bin_pt_a = repmat(bin_pt_a, 1, dupa);  
   a_src = repmat([1:compa], 1, ceil(compo/compa));
 
   fb = compo/compb;
   max_fanoutb = max_fanout; 
-  dupb = ceil(fb/max_fanoutb);
+  dupb = 1;
+  if replicate_ab
+    dupb = ceil(fb/max_fanoutb);
+  end
   compb = compb*dupb; type_b = repmat(type_b, 1, dupb) ;
   n_bits_b = repmat(n_bits_b, 1, dupb); bin_pt_b = repmat(bin_pt_b, 1, dupb); 
   if strcmp(cmplx_a, 'on')
@@ -204,13 +286,14 @@ function bus_maddsub_init(blk, varargin)
 
   fc = compo/compc;
   max_fanoutc = max_fanout; 
-  dupc = ceil(fc/max_fanoutc);
+  dupc = 1;
+  if replicate_c
+    dupc = ceil(fc/max_fanoutc);
+  end
   compc = compc*dupc; type_c = repmat(type_c, 1, dupc) ;
   n_bits_c = repmat(n_bits_c, 1, dupc); bin_pt_c = repmat(bin_pt_c, 1, dupc); 
   c_src = repmat([1:compc], 1, ceil(compo/compc));
  
-  %required fanout of en
-  fanout = ceil(comp/max_fanout);
  
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
   % at this point all a, b, c, output lists should match %
@@ -229,6 +312,10 @@ function bus_maddsub_init(blk, varargin)
   clog(['connection vector for port a = ', mat2str(a_src)], log_group);
   clog(['connection vector for port b = ', mat2str(b_src)], log_group);
   clog(['connection vector for port c = ', mat2str(c_src)], log_group);
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   %%%%%%%%%%%%%%%
   % input ports %
@@ -249,9 +336,13 @@ function bus_maddsub_init(blk, varargin)
 
   port_offset = 4;
   if strcmp(async_add, 'on')
-    ypos_tmp = ypos_tmp + yinc + mult_d*fanout;
+    ypos_tmp = ypos_tmp + yinc;
     reuse_block(blk, 'en', 'built-in/inport', ...
       'Port', num2str(port_offset), 'Position', [xpos-port_w/2 ypos_tmp-port_d/2 xpos+port_w/2 ypos_tmp+port_d/2]);
+    reuse_block(blk, 'en_bool', 'xbsIndex_r4/Slice', ...
+      'boolean_output', 'on', 'nbits', '1', 'bit1', '0', ...
+      'Position', [xpos+port_w ypos_tmp-del_d/2 xpos+port_w+del_w ypos_tmp+del_d/2]);
+    add_line(blk, 'en/1', 'en_bool/1');
     ypos_tmp = ypos_tmp + yinc;
     port_offset = port_offset + 1;
   end
@@ -264,27 +355,33 @@ function bus_maddsub_init(blk, varargin)
 
   ypos_tmp = ypos + mult_d*compa/2;
 
+  a_input = 'a/1';
+  b_input = 'b/1';
+  if strcmp(async_add, 'on')
+    a_input = hold_input(blk, 'a', a_input, 'en_bool/1', xpos-100, ypos);
+    b_input = hold_input(blk, 'b', b_input, 'en_bool/1', xpos-100, ypos+mult_d*compa+yinc);
+  end
+
   %replicate busses
 
-  if strcmp(replicate_ab, 'on')
+  if replicate_ab
     reuse_block(blk, 'repa', 'casper_library_bus/bus_replicate', ...
-      'replication', num2str(dupa), 'csp_latency', '1', 'misc', 'off', ... 
+      'replication', num2str(dupa), 'csp_latency', num2str(ab_replication_latency), 'misc', 'off', ...
       'Position', [xpos-rep_w/2 ypos_tmp-rep_d/2 xpos+rep_w/2 ypos_tmp+rep_d/2]);
-    add_line(blk, 'a/1', 'repa/1'); 
+    add_line(blk, a_input, 'repa/1');
+    a_input = 'repa/1';
   end
 
   ypos_tmp = ypos_tmp + yinc + mult_d*(compa/2 + compb/2);
   
-  if strcmp(replicate_ab, 'on')
+  if replicate_ab
     reuse_block(blk, 'repb', 'casper_library_bus/bus_replicate', ...
-      'replication', num2str(dupb), 'csp_latency', '1', 'misc', 'off', ...
+      'replication', num2str(dupb), 'csp_latency', num2str(ab_replication_latency), 'misc', 'off', ...
       'Position', [xpos-rep_w/2 ypos_tmp-rep_d/2 xpos+rep_w/2 ypos_tmp+rep_d/2]);
-    add_line(blk, 'b/1', 'repb/1'); 
+    add_line(blk, b_input, 'repb/1');
+    b_input = 'repb/1';
   end 
   
-  ypos_tmp = ypos_tmp + yinc + mult_d*(compb/2 + compc/2);
-
-  ypos_tmp = ypos_tmp + 2*yinc + mult_d*(compc/2 + fanout);
   
   xpos = xpos + xinc + rep_w/2 + bus_expand_w/2;
 
@@ -306,9 +403,7 @@ function bus_maddsub_init(blk, varargin)
     'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
     'Position', [xpos-bus_expand_w/2 ypos_tmp-mult_d*compa/2 xpos+bus_expand_w/2 ypos_tmp+mult_d*compa/2]);
-  if strcmp(replicate_ab, 'on'), add_line(blk, 'repa/1', 'a_debus/1');
-  else, add_line(blk, 'a/1', 'a_debus/1');
-  end
+  add_line(blk, a_input, 'a_debus/1');
   ypos_tmp = ypos_tmp + mult_d*(compa/2+compb/2) + yinc;
   
   outputWidth           = mat2str(n_bits_b);
@@ -323,12 +418,9 @@ function bus_maddsub_init(blk, varargin)
     'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
     'Position', [xpos-bus_expand_w/2 ypos_tmp-mult_d*compb/2 xpos+bus_expand_w/2 ypos_tmp+mult_d*compb/2]);
-  if strcmp(replicate_ab, 'on'), add_line(blk, 'repb/1', 'b_debus/1');
-  else, add_line(blk, 'b/1', 'b_debus/1');
-  end
+  add_line(blk, b_input, 'b_debus/1');
   ypos_tmp = ypos_tmp + mult_d*(compb/2+compc/2) + yinc;
   
-  ypos_tmp = ypos_tmp + mult_d*(compc/2 + fanout/2)+ yinc;
 
   xpos = xpos + xinc + bus_expand_w/2 + mult_w/2;  
 
@@ -337,10 +429,6 @@ function bus_maddsub_init(blk, varargin)
   %%%%%%%%%%%%%%%%%%
 
   ypos_tmp = ypos; %reset ypos 
-
-  if strcmp(replicate_ab, 'on'), latency = mult_latency - 1;
-  else, latency = mult_latency;
-  end
 
   for index = 1:compo
     clog([num2str(index),': type = ', num2str(type_out(index)), ...
@@ -390,7 +478,7 @@ function bus_maddsub_init(blk, varargin)
     end
 
     reuse_block(blk, mult_name, 'xbsIndex_r4/Mult', ...
-      'latency', num2str(latency), 'precision', 'Full', ...
+      'latency', num2str(product_core_latency), 'precision', 'Full', ...
       'use_behavioral_HDL', use_behavioral_HDL, 'use_embedded', use_embedded, ...
       'Position', [xpos-mult_w/2 ypos_tmp xpos+mult_w/2 ypos_tmp+mult_d-20]);
     
@@ -401,51 +489,39 @@ function bus_maddsub_init(blk, varargin)
     add_line(blk, ['b_debus/', num2str(b_src(index))], [mult_name, '/2']);
   end %for
 
-  ypos_tmp = ypos + mult_d*(compb+compa+compc+fanout) + 4*yinc;
-  
-  if strcmp(async_add, 'on')
-    %en 
-    reuse_block(blk, 'den0', 'xbsIndex_r4/Delay', ...
-      'latency', num2str(mult_latency-1), 'reg_retiming', 'on', ...
-      'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
-    add_line(blk, 'en/1', 'den0/1');
-  end 
-  
   xpos = xpos + xinc + mult_w/2 + rep_w/2;
-
-  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-  % replication of enable for add/sub %
-  %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-  
   ypos_tmp = ypos + yinc*2 + mult_d*(compa+compb+compc/2);
 
-  if strcmp(replicate_c, 'on')
-    latency = 1;
+  % The admission token and product arrive together at the free-running adder.
+  % Repeat the last admitted C on bubbles just as the A/B path does.
+  add_valid = 'en_bool/1';
+  if strcmp(async_add, 'on') && mult_latency > 0
+    reuse_block(blk, 'product_valid', 'xbsIndex_r4/Delay', ...
+      'latency', num2str(mult_latency), 'reg_retiming', 'on', ...
+      'Position', [xpos-del_w/2 ypos_tmp+yinc xpos+del_w/2 ypos_tmp+yinc+del_d]);
+    add_line(blk, add_valid, 'product_valid/1');
+    add_valid = 'product_valid/1';
+  end
+
+  c_input = 'c/1';
+  if c_alignment_latency > 0
+    reuse_block(blk, 'c_align', 'xbsIndex_r4/Delay', ...
+      'latency', num2str(c_alignment_latency), 'reg_retiming', 'on', ...
+      'Position', [xpos-2*rep_w ypos_tmp-del_d/2 xpos-rep_w ypos_tmp+del_d/2]);
+    add_line(blk, c_input, 'c_align/1');
+    c_input = 'c_align/1';
+  end
+  if replicate_c
     reuse_block(blk, 'repc', 'casper_library_bus/bus_replicate', ...
-      'replication', num2str(dupc), 'csp_latency', '1', 'misc', 'off', ...
+      'replication', num2str(dupc), 'csp_latency', num2str(c_replication_latency), 'misc', 'off', ...
       'Position', [xpos-rep_w/2 ypos_tmp-rep_d/2 xpos+rep_w/2 ypos_tmp+rep_d/2]);
-    add_line(blk, 'c/1', 'repc/1'); 
-  end 
-
-  ypos_tmp = ypos_tmp + yinc + mult_d*compc/2;
-  
+    add_line(blk, c_input, 'repc/1');
+    c_input = 'repc/1';
+  end
   if strcmp(async_add, 'on')
-    ypos_tmp = ypos_tmp + mult_d*fanout/2;
+    c_input = hold_input(blk, 'c', c_input, add_valid, xpos, ypos_tmp+yinc);
+  end
 
-    reuse_block(blk, 'repen1', 'casper_library_bus/bus_replicate', ...
-      'replication', num2str(fanout), 'csp_latency', num2str(mult_latency), 'misc', 'off', ...
-      'Position', [xpos-rep_w/2 ypos_tmp-rep_d/2 xpos+rep_w/2 ypos_tmp+rep_d/2]);
-    add_line(blk, 'en/1', 'repen1/1'); 
-    
-    ypos_tmp = ypos_tmp + yinc + mult_d*fanout/2;
-
-    %en 
-    reuse_block(blk, 'den1', 'xbsIndex_r4/Delay', ...
-      'latency', '1', 'reg_retiming', 'on', ...
-      'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
-    add_line(blk, 'den0/1', 'den1/1');
-  end 
-  
   xpos = xpos + xinc + rep_w/2 + bus_expand_w/2;
   
   %%%%%%%%%%%%%%%%%%%%
@@ -466,26 +542,8 @@ function bus_maddsub_init(blk, varargin)
     'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
     'Position', [xpos-bus_expand_w/2 ypos_tmp-mult_d*compc/2 xpos+bus_expand_w/2 ypos_tmp+mult_d*compc/2]);
-  if strcmp(replicate_c, 'on'), add_line(blk, 'repc/1', 'c_debus/1');
-  else, add_line(blk, 'c/1', 'c_debus/1');
-  end
-  
-  ypos_tmp = ypos_tmp + mult_d*compc/2 + yinc;
+  add_line(blk, c_input, 'c_debus/1');
 
-  if strcmp(async_add, 'on')
-    ypos_tmp = ypos_tmp + mult_d*fanout/2;
-
-    reuse_block(blk, 'en_debus1', 'casper_library_flow_control/bus_expand', ...
-      'mode', 'divisions of equal size', ...
-      'outputNum', num2str(fanout), ...
-      'outputWidth', '1', 'outputBinaryPt', '0', 'outputArithmeticType', '2', ...
-      'show_format', 'on', 'outputToWorkspace', 'off', ...
-      'variablePrefix', '', 'outputToModelAsWell', 'on', ...
-      'Position', [xpos-bus_expand_w/2 ypos_tmp-mult_d*fanout/2 xpos+bus_expand_w/2 ypos_tmp+mult_d*fanout/2]);
-
-    add_line(blk, 'repen1/1', 'en_debus1/1');
-  end %if
-  
   xpos = xpos + xinc + bus_expand_w/2 + add_w/2;
   
   %%%%%%%%%%%%%%%%%%%%%%%%
@@ -544,7 +602,7 @@ function bus_maddsub_init(blk, varargin)
     
     reuse_block(blk, add_name, 'xbsIndex_r4/AddSub', ...
       'mode', opmode, 'latency', num2str(add_latency), ...
-      'en', async_add, 'precision', 'User Defined', ...
+      'en', 'off', 'precision', 'User Defined', ...
       'n_bits', num2str(n_bits_out(index)), 'bin_pt', num2str(bin_pt_out(index)), ...  
       'arith_type', arith_type, 'quantization', quant, 'overflow', of, ... 
       'pipelined', 'on', 'use_behavioral_HDL', use_behavioral_HDL, 'hw_selection', hw_selection, ... 
@@ -555,21 +613,20 @@ function bus_maddsub_init(blk, varargin)
     add_line(blk, [mult_name, '/1'], [add_name,'/1']);
     add_line(blk, ['c_debus/', num2str(c_src(index))], [add_name,'/2']);
 
-    if strcmp(async_add, 'on')
-      add_line(blk, ['en_debus1/', num2str(floor((index-1)/max_fanout)+1)], [add_name,'/3']);
-    end
-
   end %for
 
-  ypos_tmp = ypos + mult_d*(compa+compb+compc+fanout) + yinc*4;
+  ypos_tmp = ypos + mult_d*(compa+compb+compc) + yinc*4;
 
-  if strcmp(async_add, 'on')
-    %en 
-    reuse_block(blk, 'den2', 'xbsIndex_r4/Delay', ...
-      'latency', num2str(add_latency), 'reg_retiming', 'on', ...
+  % Preserve the external enable type through the full arithmetic latency.
+  result_valid = 'en/1';
+  result_latency = mult_latency + add_latency;
+  if strcmp(async_add, 'on') && result_latency > 0
+    reuse_block(blk, 'result_valid', 'xbsIndex_r4/Delay', ...
+      'latency', num2str(result_latency), 'reg_retiming', 'on', ...
       'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
-    add_line(blk, 'den1/1', 'den2/1');
-  end 
+    add_line(blk, result_valid, 'result_valid/1');
+    result_valid = 'result_valid/1';
+  end
 
   xpos = xpos + xinc + add_w/2 + bus_create_w/2;
 
@@ -600,12 +657,12 @@ function bus_maddsub_init(blk, varargin)
     'Port', '1', 'Position', [xpos-port_w/2 ypos_tmp-port_d/2 xpos+port_w/2 ypos_tmp+port_d/2]);
   add_line(blk, ['a*b', op, 'c_bussify/1'], ['a*b', op, 'c/1']);
 
-  ypos_tmp = ypos + mult_d*(compb+compa+compc+fanout) + 4*yinc;
+  ypos_tmp = ypos + mult_d*(compb+compa+compc) + 4*yinc;
 
   if strcmp(async_add, 'on')
     reuse_block(blk, 'dvalid', 'built-in/outport', ...
       'Port', '2', 'Position', [xpos-port_w/2 ypos_tmp-port_d/2 xpos+port_w/2 ypos_tmp+port_d/2]);
-    add_line(blk, 'den2/1', 'dvalid/1');
+    add_line(blk, result_valid, 'dvalid/1');
   end 
  
   % When finished drawing blocks and lines, remove all unused blocks.
@@ -617,3 +674,18 @@ function bus_maddsub_init(blk, varargin)
 
 end %function bus_maddsub_init
 
+function source = hold_input(blk, name, source, valid, x, y)
+  % Repeat the last admitted operand during a bubble.
+  mux = [name, '_sample'];
+  reg = [name, '_hold'];
+  reuse_block(blk, mux, 'xbsIndex_r4/Mux', ...
+    'inputs', '2', 'latency', '0', 'Position', [x y x+30 y+40]);
+  reuse_block(blk, reg, 'xbsIndex_r4/Register', ...
+    'en', 'on', 'rst', 'off', 'Position', [x+45 y+40 x+85 y+65]);
+  add_line(blk, source, [reg, '/1']);
+  add_line(blk, valid, [reg, '/2']);
+  add_line(blk, valid, [mux, '/1']);
+  add_line(blk, [reg, '/1'], [mux, '/2']);
+  add_line(blk, source, [mux, '/3']);
+  source = [mux, '/1'];
+end

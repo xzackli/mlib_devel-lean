@@ -41,7 +41,8 @@ function bus_adder_tree_init(blk, varargin)
   log_group = 'bus_adder_tree_init_debug';
 
   clog('entering bus_adder_tree_init', {log_group, 'trace'});
-  defaults = {
+  defaults = { ...
+    'drawing_revision', 3, ...
     'n_busses', 5, ...
     'n_bits', [8 7 3 4], 'bin_pts', [6 6 2 2], 'dtypes', [0 1 0 1], ...
     'floating_point', 'off', ...
@@ -54,8 +55,6 @@ function bus_adder_tree_init(blk, varargin)
   
   check_mask_type(blk, 'bus_adder_tree');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   n_busses        = get_var('n_busses', 'defaults', defaults, varargin{:});
   n_bits          = get_var('n_bits', 'defaults', defaults, varargin{:});
@@ -71,7 +70,6 @@ function bus_adder_tree_init(blk, varargin)
   adder_imp       = get_var('adder_imp', 'defaults', defaults, varargin{:});
   misc            = get_var('misc', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
 
   % sanity check for old block that has not been updated for floating point
   if (strcmp(floating_point, 'on') || all(floating_point == 1))
@@ -83,18 +81,10 @@ function bus_adder_tree_init(blk, varargin)
   % Check for floating point
   if (floating_point == 1)
       float_en = 'on';
-      
-      if float_type == 2
-          float_type_sel = 'custom';
-          
-          n_bits = repmat((frac_width + exp_width), 1, num_float_vec);
-
-      else
-          float_type_sel = 'single';
-          exp_width = 8;
-          frac_width = 24;
-          n_bits = repmat((frac_width + exp_width), 1, num_float_vec);
-      end
+      bin_pts = 0;
+      dtypes = 0;
+      [float_width, exp_width, frac_width, float_type_sel] = bus_float_format(float_type, exp_width, frac_width);
+      n_bits = repmat(float_width, 1, num_float_vec);
   else
       float_en = 'off';  
       float_type_sel = 'single';
@@ -107,24 +97,54 @@ function bus_adder_tree_init(blk, varargin)
   
   %default state, do nothing 
   if n_busses == 0 | n_busses == 1,
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    % Clear only the success marker before changing the graph.
+    user_data = get_param(blk, 'UserData');
+    if isstruct(user_data) && isfield(user_data, 'state')
+      user_data.state = [];
+      set_param(blk, 'UserData', user_data);
+    end
+    munge_block(blk, varargin{:});
+    delete_lines(blk);
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_adder_tree_init', {log_group, 'trace'});
     return;
   end
   
+  if ~all(cellfun(@isvector, {n_bits, bin_pts, dtypes}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  n_bits = reshape(n_bits, 1, []);
+  bin_pts = reshape(bin_pts, 1, []);
+  dtypes = reshape(dtypes, 1, []);
+
+  invalid = find(~ismember(dtypes, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid dtypes at lane %d: %g', invalid, dtypes(invalid));
+  end
+
   lenb = length(n_bits); lenbp = length(bin_pts); lend = length(dtypes);
   comps = unique([lenb, lenbp, lend]);
   %if have more than 2 unique components or have two but one isn't 1
   if ((length(comps) > 2) | (length(comps) == 2 && comps(1) ~= 1)),
-    clog('conflicting component sizes',{log_group, 'error'});
-    return;
+    error('conflicting component sizes');
   end  
   
   ncomps = max([lenb, lenbp, lend]);	
   n_bits    = repmat(n_bits, 1, ncomps/lenb);
   bin_pts   = repmat(bin_pts, 1, ncomps/lenbp);
   dtypes    = repmat(dtypes, 1, ncomps/lend);
+
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  % Clear only the success marker before changing the graph.
+  user_data = get_param(blk, 'UserData');
+  if isstruct(user_data) && isfield(user_data, 'state')
+    user_data.state = [];
+    set_param(blk, 'UserData', user_data);
+  end
+  munge_block(blk, varargin{:});
+  delete_lines(blk);
 
   xpos = 50; xinc = 50;
   ypos = 50; yinc = 60;
@@ -230,6 +250,7 @@ function bus_adder_tree_init(blk, varargin)
       end
       reuse_block(blk, ['add_tree', num2str(n)], 'casper_library/Misc/adder_tree', ...
       'n_inputs', num2str(n_busses), 'csp_latency', num2str(add_latency), ...
+      'floating_point', float_en, ...
       'adder_imp', adder_imp, 'first_stage_hdl', first_stage_hdl, ... 
       'Position', [xpos-addt_w/2 ypos_tmp-addt_d/2 xpos+addt_w/2 ypos_tmp+addt_d/2]);
     end

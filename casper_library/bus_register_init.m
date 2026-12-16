@@ -25,6 +25,7 @@ function bus_register_init(blk, varargin)
 
   clog('entering bus_register_init', {log_group, 'trace'});
   defaults = { ...
+    'drawing_revision', 4, ...
     'n_bits', [8], ...
     'reset', 'on', ...
     'cmplx', 'on', ...
@@ -34,7 +35,6 @@ function bus_register_init(blk, varargin)
   check_mask_type(blk, 'bus_register');
 
   if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -50,19 +50,23 @@ function bus_register_init(blk, varargin)
   cmplx   = get_var('cmplx', 'defaults', defaults, varargin{:});
   n_bits  = get_var('n_bits', 'defaults', defaults, varargin{:});
   misc    = get_var('misc', 'defaults', defaults, varargin{:});
-  len     = length(n_bits);
-
-  delete_lines(blk);
 
   %default state, do nothing 
   if isempty(n_bits),
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_register_init', {log_group, 'trace'});
     return;
   end
 
+  validateattributes(n_bits, {'numeric', 'logical'}, ...
+    {'vector', 'nonempty', 'real', 'finite', 'integer', 'positive'}, mfilename, 'n_bits');
+  n_bits = reshape(double(n_bits), 1, []);
+  len = numel(n_bits);
   if strcmp(cmplx,'on'), n_bits = 2*n_bits; end
+
+  begin_bus_redraw(blk, varargin{:});
 
   %input ports
   port_no = 1;
@@ -97,7 +101,7 @@ function bus_register_init(blk, varargin)
   %data bus expand
   reuse_block(blk, 'din_expand', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of arbitrary size', ...
-    'outputWidth', ['[',num2str(n_bits),']'], ...
+    'outputWidth', ['[', num2str(n_bits), ']'], ...
     'outputBinaryPt', ['[',num2str(zeros(1, length(n_bits))),']'], ...
     'outputArithmeticType', ['[',num2str(zeros(1, length(n_bits))),']'], ...
     'show_format', 'on', 'outputToWorkspace', 'off', ...

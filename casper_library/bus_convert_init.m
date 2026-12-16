@@ -8,6 +8,7 @@ function bus_convert_init(blk, varargin)
   % in defaults so that same_state will return false for blocks drawn prior to
   % adding reg_retiming='on' to some of the underlying Delay blocks.
   defaults = { ...
+    'drawing_revision', 5, ...
     'n_bits_in', [8 8 8], ...
     'bin_pt_in', 8, ...
     'type_in', 1,  ...
@@ -27,8 +28,6 @@ function bus_convert_init(blk, varargin)
 
   USE_XILINX = 1;
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -52,14 +51,49 @@ function bus_convert_init(blk, varargin)
   misc            = get_var('misc', 'defaults', defaults, varargin{:});
   of              = get_var('of', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
   
  %default state, do nothing 
   if isempty(n_bits_in),
+    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_convert_init','trace');
     return;
+  end
+
+  if ~all(cellfun(@isvector, {n_bits_in, bin_pt_in, type_in, n_bits_out, bin_pt_out, type_out, overflow, quantization}))
+    error('Lane descriptors must be nonempty vectors');
+  end
+  validateattributes(n_bits_in, {'numeric', 'logical'}, {'real', 'finite', 'integer', 'positive'}, mfilename, 'n_bits_in');
+  n_bits_in = reshape(double(n_bits_in), 1, []);
+  validateattributes(bin_pt_in, {'numeric', 'logical'}, {'real', 'finite', 'integer'}, mfilename, 'bin_pt_in');
+  bin_pt_in = reshape(double(bin_pt_in), 1, []);
+  type_in = reshape(type_in, 1, []);
+  validateattributes(n_bits_out, {'numeric', 'logical'}, {'real', 'finite', 'integer', 'positive'}, mfilename, 'n_bits_out');
+  n_bits_out = reshape(double(n_bits_out), 1, []);
+  validateattributes(bin_pt_out, {'numeric', 'logical'}, {'real', 'finite', 'integer'}, mfilename, 'bin_pt_out');
+  bin_pt_out = reshape(double(bin_pt_out), 1, []);
+  type_out = reshape(type_out, 1, []);
+  overflow = reshape(overflow, 1, []);
+  quantization = reshape(quantization, 1, []);
+
+  invalid = find(~ismember(type_in, [0 1 2]), 1);
+  if ~isempty(invalid)
+    error('Invalid type_in at lane %d: %g', invalid, type_in(invalid));
+  end
+
+  invalid = find(~ismember(type_out, 0:1), 1);
+  if ~isempty(invalid)
+    error('Invalid type_out at lane %d: %g', invalid, type_out(invalid));
+  end
+  invalid = find(~ismember(overflow, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid overflow at lane %d: %g', invalid, overflow(invalid));
+  end
+  invalid = find(~ismember(quantization, 0:2), 1);
+  if ~isempty(invalid)
+    error('Invalid quantization at lane %d: %g', invalid, quantization(invalid));
   end
 
   %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -110,6 +144,9 @@ function bus_convert_init(blk, varargin)
   end
   
   %replicate items if needed for output
+  if mod(comp, compo) ~= 0
+    error('Output descriptor count (%d) must divide logical lane count (%d)', compo, comp);
+  end
   compo         = comp;
   n_bits_out    = repmat(n_bits_out, 1, comp/lenbo);
   bin_pt_out    = repmat(bin_pt_out, 1, comp/lenpo);
@@ -138,6 +175,9 @@ function bus_convert_init(blk, varargin)
   clog(['quantization = ',mat2str(quantization)],'bus_convert_init_debug');
   clog(['compi = ',num2str(compi), ' compo = ', num2str(compo)],'bus_convert_init_debug');
 
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  begin_bus_redraw(blk, varargin{:});
+
   %%%%%%%%%%%%%%%
   % input ports %
   %%%%%%%%%%%%%%%
@@ -164,7 +204,7 @@ function bus_convert_init(blk, varargin)
 
   outputWidth           = mat2str(n_bits_in);
   outputBinaryPt        = mat2str(bin_pt_in);
-  outputArithmeticType  = mat2str(type_in);
+  outputArithmeticType  = mat2str(double(type_in));
 
   reuse_block(blk, 'debus', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of arbitrary size', ...
@@ -182,17 +222,16 @@ function bus_convert_init(blk, varargin)
   % convert layer %
   %%%%%%%%%%%%%%%%%
 
-  ypos_tmp = ypos; %reset ypos 
+  ypos_tmp = ypos; %reset ypos
+  convert_sources = cell(1, compo);
+  flag_sources = cell(1, compo);
 
   for index = 1:compo,
     switch type_out(index),
       case 0,
         arith_type = 'Unsigned';
       case 1,
-        arith_type = 'Signed';
-      otherwise,
-        clog(['unknown arithmetic type ',num2str(arith_type)], 'error');
-        error(['bus_convert_init: unknown arithmetic type ',num2str(arith_type)]);
+        arith_type = 'Signed  (2''s comp)';
     end
     switch quantization(index),
       case 0,
@@ -223,17 +262,13 @@ function bus_convert_init(blk, varargin)
 
     position = [xpos-convert_w/2 ypos_tmp xpos+convert_w/2 ypos_tmp+convert_d-20];
 
-    %casper convert blocks don't support increasing binary points
-    if strcmp(of, 'on')
-      try
-        get_param([blk,'/',conv_name],'csp_latency');
-      catch ME
-        try
-            update_casper_block([blk,'/',conv_name])
-            disp([ME.identifier,' ','Old 2016b bus_replicate block, upgrading to new toolflow'])
-        catch ME
-        end
-      end
+    input = ['debus/', num2str(index)];
+    if strcmp(of, 'on') && type_out(index) == 1
+      conv_name = ['conv_of', num2str(index)];
+      % The saved convert_of popup labels differ from the vendor labels.
+      if quantization(index) == 2, quant = 'Round  (unbiased: even values)'; end
+      if overflow(index) == 2, oflow = 'Error'; end
+      flag_sources{index} = [conv_name, '/2'];
 
       reuse_block(blk, conv_name, 'casper_library_misc/convert_of', ...
         'bit_width_i', num2str(bits_in), 'binary_point_i', num2str(pt_in), ... 
@@ -242,9 +277,10 @@ function bus_convert_init(blk, varargin)
         'Position', position);
     else
       %CASPER converts can't increase binary points so use generic Xilinx
-      if USE_XILINX == 1 || pt_out > pt_in
+      if USE_XILINX == 1 || pt_out > pt_in || type_out(index) == 0
+        conv_name = ['conv_xbs', num2str(index)];
         reuse_block(blk, conv_name, 'xbsIndex_r4/Convert', ...
-          'arith_type', 'Signed  (2''s comp)', ...
+          'arith_type', arith_type, ...
           'n_bits', num2str(bits_out), 'bin_pt', num2str(pt_out), 'latency', num2str(latency), ...
           'overflow', oflow, 'quantization', quant, 'pipeline', 'on', ...
           'Position', position);
@@ -270,7 +306,13 @@ function bus_convert_init(blk, varargin)
 
     ypos_tmp = ypos_tmp + convert_d;
 
-    add_line(blk, ['debus/',num2str(index)], [conv_name,'/1']);
+    add_line(blk, input, [conv_name,'/1']);
+    convert_sources{index} = [conv_name, '/1'];
+    if strcmp(of, 'on') && type_out(index) == 0
+      flag_position = position + [0 1 0 1]*(yinc + convert_d*compi);
+      flag_sources{index} = unsigned_overflow(blk, conv_name, input, ...
+        bits_in, pt_in, type_in(index) == 1, bits_out, pt_out, quant, latency, flag_position);
+    end
   end
  
   ypos_tmp = ypos + yinc + convert_d*compi;
@@ -280,7 +322,7 @@ function bus_convert_init(blk, varargin)
 
   if strcmp(misc, 'on'),
     reuse_block(blk, 'dmisc', 'xbsIndex_r4/Delay', ...
-      'latency', 'csp_latency', 'reg_retiming', 'on', ...
+      'latency', num2str(latency), 'reg_retiming', 'on', ...
       'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
     add_line(blk, 'misci/1', 'dmisc/1');
     ypos_tmp = ypos_tmp + convert_d;
@@ -298,7 +340,7 @@ function bus_convert_init(blk, varargin)
     'Position', [xpos-bus_create_w/2 ypos_tmp-convert_d*compo/2 xpos+bus_create_w/2 ypos_tmp+convert_d*compo/2]);
   
   for index = 1:compo,
-    add_line(blk, ['conv',num2str(index),'/1'], ['bussify/',num2str(index)]);
+    add_line(blk, convert_sources{index}, ['bussify/',num2str(index)]);
   end
 
   if strcmp(of, 'on'),
@@ -308,7 +350,7 @@ function bus_convert_init(blk, varargin)
       'Position', [xpos-bus_create_w/2 ypos_tmp-convert_d*compo/2 xpos+bus_create_w/2 ypos_tmp+convert_d*compo/2]);
   
     for index = 1:compo,
-      add_line(blk, ['conv',num2str(index),'/2'], ['of_bussify/',num2str(index)]);
+      add_line(blk, flag_sources{index}, ['of_bussify/',num2str(index)]);
     end
   end
 
@@ -352,3 +394,53 @@ function bus_convert_init(blk, varargin)
   clog('exiting bus_convert_init','trace');
 
 end %function bus_convert_init
+
+function source = unsigned_overflow(blk, name, input, bits_in, pt_in, signed_input, bits_out, pt_out, quant, latency, position)
+  % Discarding fractional bits leaves room for a rounding carry within the
+  % original word width. Keep its signedness so a negative can round to zero.
+  word = input;
+  dropped = pt_in - pt_out;
+  if dropped > 0 && ~strcmp(quant, 'Truncate')
+    bits_in = max(1, bits_in - dropped + 1);
+    arith_type = 'Unsigned';
+    if signed_input, arith_type = 'Signed  (2''s comp)'; end
+    rounded = [name, '_rounded'];
+    reuse_block(blk, rounded, 'xbsIndex_r4/Convert', ...
+      'arith_type', arith_type, 'n_bits', num2str(bits_in), 'bin_pt', num2str(pt_out), ...
+      'quantization', quant, 'overflow', 'Wrap', 'latency', '0', 'pipeline', 'on', ...
+      'Position', position+[-180 0 -180 0]);
+    add_line(blk, input, [rounded, '/1']);
+    word = [rounded, '/1'];
+    dropped = 0;
+  end
+
+  % Bit bits_out at the output point is the first out-of-range bit.
+  % For signed inputs the sign bit alone also implies overflow.
+  first_high = max(0, bits_out + dropped);
+  if signed_input, first_high = min(first_high, bits_in - 1); end
+  if first_high < bits_in
+    high = [name, '_high'];
+    reuse_block(blk, high, 'xbsIndex_r4/Slice', ...
+      'mode', 'Lower Bit Location + Width', 'base0', 'LSB of Input', ...
+      'bit0', num2str(first_high), 'nbits', num2str(bits_in - first_high), ...
+      'boolean_output', 'off', 'Position', position+[-90 0 -90 -15]);
+    add_line(blk, word, [high, '/1']);
+    zero = [name, '_zero'];
+    reuse_block(blk, zero, 'xbsIndex_r4/Constant', ...
+      'arith_type', 'Unsigned', 'n_bits', '1', 'bin_pt', '0', 'const', '0', ...
+      'explicit_period', 'off', 'Position', position+[-90 30 -90 15]);
+    lhs = [high, '/1'];
+    rhs = [zero, '/1'];
+  else
+    % A self-comparison yields false at the input sample rate.
+    lhs = word;
+    rhs = word;
+  end
+
+  flag = [name, '_nonzero'];
+  reuse_block(blk, flag, 'xbsIndex_r4/Relational', ...
+    'mode', 'a!=b', 'latency', num2str(latency), 'en', 'off', 'Position', position);
+  add_line(blk, lhs, [flag, '/1']);
+  add_line(blk, rhs, [flag, '/2']);
+  source = [flag, '/1'];
+end
