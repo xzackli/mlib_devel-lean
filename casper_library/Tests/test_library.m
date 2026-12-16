@@ -30,6 +30,8 @@ if (fid == -1),
     return
 end
 
+file_cleanup = onCleanup(@() fclose(fid));
+
 %libraries needing to be loaded expected on first line of tests_file
 libs_raw = fgetl(fid);
 linenum = 1;
@@ -48,6 +50,10 @@ while length(lib) ~= 0,
   [lib, remainder] = strtok(remainder);
 end;
 
+% Include libraries loaded indirectly by load_system or a simulation callback.
+initial_libs = loaded_libraries();
+lib_cleanup = onCleanup(@() close_new_libraries(initial_libs));
+
 %load the appropriate libraries
 for lib_idx = 1:length(libs),
   lib_name = libs{lib_idx};
@@ -55,6 +61,16 @@ for lib_idx = 1:length(libs),
       disp(['Library ', lib_name, ' not accessible. Aborting...\n']);
       return
   else
+      [~, model_name] = fileparts(lib_name);
+      if strcmp(model_name, 'casper_library') && ~bdIsLoaded(model_name)
+          % The parent's PostLoadFcn closes and regenerates both children.
+          for child = {'casper_library_bus', 'casper_library_downconverter'}
+              name = child{1};
+              if bdIsLoaded(name) && strcmp(get_param(name, 'Dirty'), 'on')
+                  error('casper:test:DirtyLibrary', 'Save or close the modified %s before running tests.', name);
+              end
+          end
+      end
       warning('off', 'Simulink:SL_LoadMdlParameterizedLink')
       load_system(lib_name);
       fprintf([lib_name, ' loaded\n']);
@@ -73,10 +89,6 @@ if ~strcmp(test_type, 'all'),
         linenum = linenum + 1;
         if ~ischar(line),
             fprintf(['Error reading from file ',tests_file ,', or end of file before subsection ',subsection,' found.\n']);
-            fclose(fid);
-            for lib_idx = 1:length(libs),
-              close_system(libs{lib_idx})
-            end
             return
         end
         [comment, remainder] = strtok(line);
@@ -94,10 +106,6 @@ if ~strcmp(test_type, 'all'),
           linenum = linenum + 1;
           if ~ischar(line),
               fprintf(['Error reading from file ',tests_file ,', or end of file before block ',block,' or end of section ',subsection,' found.\n']);
-              fclose(fid);
-              for lib_idx = 1:length(libs),
-                close_system(libs{lib_idx})
-              end
               return
           end
           [blk, remainder] = strtok(line);
@@ -107,10 +115,6 @@ if ~strcmp(test_type, 'all'),
       %if found end of section without finding block
       if(~strcmp(blk, block)),
         fprintf(['End of subsection ',subsection,' found on line ',num2str(linenum), ' without test for block ',block,'\n']);
-        fclose(fid);
-        for lib_idx = 1:length(libs),
-          close_system(libs{lib_idx})
-        end
         return;
       else
         fprintf(['Unit test(s) for block ', block,' found on line ', num2str(linenum),'\n']);
@@ -118,8 +122,8 @@ if ~strcmp(test_type, 'all'),
     end
 end
 
-%read one extra line if testing subsections
-if strcmp(test_type, 'section'),
+% Unit and section-from-block searches already consumed the matching row.
+if strcmp(test_type, 'all') || strcmp(test_type, 'section'),
   line = fgetl(fid);
   linenum = linenum+1;
 end
@@ -139,105 +143,58 @@ while ischar(line),
         break;
     end
 
-    %stop if unit testing and (encountered new library subsection or end of unit tests) 
-    if (strcmp(test_type, 'unit') && (... 
-      (~strcmp(blk, block) && ~strcmp(blk, '%')) || ...
-      (strcmp(blk, '%') && strcmp(libloc, '#')))),
-        fprintf(['End of tests for ', block, ' found at line ', num2str(linenum), '.']);
-        break;
-    end
-
-    %if commment just continue
-    if strcmp('%', blk) || blk(1) == '%',
+    if isempty(blk) || blk(1) == '%',
         line = fgetl(fid);
         linenum = linenum + 1;
         continue;
     end
 
-    err = 1;
-    % if there is no block, library location or model file, ignore this line
-    if isempty(blk) || isempty(libloc) || isempty(model),
-
-      if isempty(blk), 
-        fprintf(['Library block not specified on line ',linenum, '.\n']);
-      end
-      
-      if isempty(libloc), 
-        fprintf(['Location of block in library not specified on line ',linenum, '.\n']);
-      end
-    
-      if isempty(model), 
-        fprintf(['Unit test model file not specified on line ',linenum, '.\n']);
-      end
-
-      fprintf(['Line read: ',line, '\n']);
-
-    % if the model file does not exist, ignore this line
-    elseif (exist(model, 'file') ~= 4),
-        fprintf(['Model file ''', model, '.mdl'' does not exist.\n']);
-    % load model and try to find block specified
-    else
-
-        % try to find library block specified
-        lib = [];
-        fprintf(['Trying to find library block ', libloc, '...']);
-        try
-            lib = find_system(libloc);
-        catch
-            fprintf(' failure\n');
-            err = 1;
-        end
-        if isempty(lib),
-            err = 1;
-        else
-            fprintf(' success\n');
-        end
-
-        % try to find block in model
-        fprintf(['Trying to find ', blk, ' in model file ', model, ' ...']);
-        
-        warning('off', 'Simulink:SL_LoadMdlParameterizedLink')
-        load_system(model);
-        % finds block with name followed by zero or more digits [0-9]
-        thisblk = find_system(model, 'Regexp', 'on', 'name', ['\<',blk,'[\d]*\>']);
-        if isempty(thisblk),
-            fprintf(' failure\n');
-        else
-            fprintf(' success\n');
-            pos = get_param(thisblk, 'Position');
-
-            err = 0;
-        end
-
+    if strcmp(test_type, 'unit') && ~strcmp(blk, block)
+        fprintf(['End of tests for ', block, ' found at line ', num2str(linenum), '.']);
+        break;
     end
 
-    %error in unit test setup, ignore line
-    if err,
-        fprintf('\n************************************\n');
-        fprintf(['* Ignoring line ', num2str(linenum), '.\n']);
-        fprintf('************************************\n\n');
-        ignore = ignore + 1;
-    
-        %if we need to stop on first failure, exit here
-        if strcmp(stop_first_fail, 'on'),
-          close_system(model, 0);
-          break;
-        else
-          close_system(model, 0);
-        end
-
+    source_found = false;
+    target_found = false;
+    owned_model = [];
+    [~, model_name] = fileparts(model);
+    if isempty(libloc) || isempty(model)
+        fprintf('Expected a library block path and test model on line %d: %s\n', linenum, line);
+    elseif bdIsLoaded(model_name)
+        fprintf('Model %s is already loaded. Skipping line %d.\n', model_name, linenum);
+    elseif (exist(model, 'file') ~= 4),
+        fprintf(['Model file ''', model, '.mdl'' does not exist.\n']);
     else
-        %add the latest library block to the model
         try
-            add_block(libloc, [model, '/', blk, '1']);
-        catch
-            fprintf(['Error creating ',model,'/',blk,'1',' from ', libloc,'.\n']);
-            err = 1;
-            close_system(model, 0);
+            source_found = ~isempty(find_system(libloc, 'SearchDepth', 0, 'Type', 'block'));
+            if source_found
+                warning('off', 'Simulink:SL_LoadMdlParameterizedLink')
+                owned_model = load_system(model);
+                thisblk = find_system(model_name, 'SearchDepth', 1, 'Regexp', 'on', ...
+                    'Name', ['^', regexptranslate('escape', blk), '\d*$']);
+                thisblk(strcmp(thisblk, model_name)) = []; % Exclude the diagram itself.
+                target_found = numel(thisblk) == 1;
+                if ~target_found
+                    fprintf('Expected one top-level %s block in %s, found %d.\n', blk, model, numel(thisblk));
+                end
+            else
+                fprintf('Library block %s not found.\n', libloc);
+            end
+        catch setup_error
+            fprintf('Block lookup failed: %s\n', setup_error.message);
+            if source_found && isempty(owned_model) && bdIsLoaded(model_name)
+                % A load callback can fail after opening the diagram.
+                owned_model = get_param(model_name, 'Handle');
+            end
         end
+    end
 
-        %set up parameters if no error in creating block
-        if ~err,
+    err = ~(source_found && target_found);
+    if ~err
+        try
+          pos = get_param(thisblk{1}, 'Position');
+          replacement = [model_name, '/', blk, '1'];
+          add_block(libloc, replacement);
           %read in block parameters
           vars = {};
           i = 0;
@@ -251,7 +208,7 @@ while ischar(line),
               %if are dealing with Configurable Subsystem
               if strcmp('BlockChoice', name),
                 fprintf('Reconfigurable subsystem detected. Unable to do those.\n');
-                err = 1;  
+                err = 1;
               end
 
               [name, remainder] = get_token(remainder);
@@ -259,94 +216,47 @@ while ischar(line),
               i = i + 1;
           end
 
-          set_mask([model, '/', blk, '1'], vars{:});
-        end       
- 
-        %set position to the same so lines join ports
-        %NOTE must be *after* setting mask params as determine port locations, wont
-        %lock on to old inputs
-        if ~err,
-          delete_block(thisblk{:});
-
-          set_param([model, '/', blk, '1'], 'Position', pos{:});
-
-          %if no error so far simulate
-          fprintf(['simulating ', model, ' ...\n']);
-          sim(model);
-                
-          if exist([model, '_reference.mat']) ~= 2,
-            fprintf([model, '_reference.mat containing reference output not found in path\n']);
-            err = 1; 
+          if ~err
+              set_mask(replacement, vars{:});
+              delete_block(thisblk{1});
+              set_param(replacement, 'Position', pos);
           end
-
-          if exist([model, '_output.mat']) ~= 2,
-            fprintf([model, '_output.mat containing simulation output not found\n']);
-            err = 1; 
-          end
+        catch setup_error
+            fprintf('Error setting up %s: %s\n', model, setup_error.message);
+            err = 1;
         end
-
-        %load reference and output data from file
-        if ~err,        
-          load([model, '_reference'],'reference');
-          if exist('reference') ~= 1,
-            fprintf(['Variable ''reference'' not found in Workspace\n']);
-            err = 1;  
-          end
-          
-          load([model, '_output'],'output');
-          if exist('output') ~= 1,
-            fprintf(['Variable ''output'' not found in Workspace\n']);
-            err = 1;  
-          end
-        end
-
-        %compare reference data to output
-        if ~err,      
-          %check for NaNs and replace with zeros before making comparison
-          reference(isnan(reference)) = 0;
-          output(isnan(output)) = 0;
-
-          if isequal(reference, output),
-              fprintf([model, ' passed\n']);
-              passed = passed + 1;
-          else
-              fprintf('\n*******************************************************************\n');
-              fprintf([model, ' failed, line ', num2str(linenum), '. Output and reference files differ.\n']);
-              fprintf('*******************************************************************\n\n');
-              failed = failed + 1;
-
-              %if we need to stop on first failure, exit here, leaving model open
-              if strcmp(stop_first_fail, 'on'),
-                fprintf(['Exiting on first failure as specified\n\n']);
-                break;
-              end
-          end
-        else
-          fprintf('\n************************************\n');
-          fprintf(['Ignoring line ', num2str(linenum), '.\n']);
-          fprintf('************************************\n\n');
-          ignore = ignore + 1;
-          
-          %if we need to stop on first failure, exit here
-          if strcmp(stop_first_fail, 'on'),
-            fprintf(['Exiting on first failure as specified\n\n']);
-            break; 
-          end
-        end
-
-        close_system(model, 0);
-        fprintf('\n');
     end
 
+    if ~err
+        try
+            [err, matched] = simulate_and_compare(model);
+        catch sim_error
+            close_owned_model(model_name, owned_model);
+            rethrow(sim_error);
+        end
+    end
+
+    if err
+        fprintf('Ignoring line %d.\n', linenum);
+        ignore = ignore + 1;
+    elseif matched
+        fprintf([model, ' passed\n']);
+        passed = passed + 1;
+    else
+        fprintf('%s failed, line %d. Output and reference files differ.\n', model, linenum);
+        failed = failed + 1;
+        if strcmp(stop_first_fail, 'on')
+            % Leave this row's model loaded for inspection.
+            break;
+        end
+    end
+
+    close_owned_model(model_name, owned_model);
+    if err && strcmp(stop_first_fail, 'on')
+        break;
+    end
     line = fgetl(fid);
     linenum = linenum + 1;
-end
-%close unit test file
-fclose(fid);
-
-%close libraries
-for lib_idx = 1:length(libs),
-  close_system(libs{lib_idx})
 end
 
 fprintf('\n\n');
@@ -355,4 +265,60 @@ fprintf(['tests passed: ', num2str(passed), '\n']);
 fprintf(['tests failed: ', num2str(failed), '\n']);
 if (failed || ignore),
     fprintf('Please see output for more details.\n');
+end
+end
+
+function [err, matched] = simulate_and_compare(model)
+    err = true;
+    matched = false;
+    reference_file = [model, '_reference.mat'];
+    output_file = fullfile(pwd, [model, '_output.mat']);
+    if exist(output_file, 'file') == 2
+        delete(output_file);
+    end
+    fprintf(['simulating ', model, ' ...\n']);
+    sim(model);
+
+    if exist(reference_file, 'file') ~= 2
+        fprintf('Reference file %s not found.\n', reference_file);
+        return;
+    end
+    if exist(output_file, 'file') ~= 2
+        fprintf('Simulation output file %s not found.\n', output_file);
+        return;
+    end
+    ref_s = load(reference_file);
+    out_s = load(output_file);
+    if ~isfield(ref_s, 'reference')
+        fprintf('Variable ''reference'' not found in %s.\n', reference_file);
+        return;
+    end
+    if ~isfield(out_s, 'output')
+        fprintf('Variable ''output'' not found in %s.\n', output_file);
+        return;
+    end
+    a = ref_s.reference;
+    b = out_s.output;
+    matched = strcmp(class(a), class(b)) && ...
+        isequaln(real(a), real(b)) && isequaln(imag(a), imag(b));
+    err = false;
+end
+
+function close_owned_model(name, handle)
+    if ~isempty(handle) && bdIsLoaded(name) && get_param(name, 'Handle') == handle
+        close_system(handle, 0);
+    end
+end
+
+function libs = loaded_libraries()
+    libs = find_system('SearchDepth', 0, 'Type', 'block_diagram', 'BlockDiagramType', 'library');
+end
+
+function close_new_libraries(initial_libs)
+    acquired = setdiff(loaded_libraries(), initial_libs);
+    for i = 1:numel(acquired)
+        if bdIsLoaded(acquired{i})
+            close_system(acquired{i}, 0);
+        end
+    end
 end

@@ -1,15 +1,4 @@
-% Rewrites mask parameters as strings if short enough, otherwise call to extract.
-%
-% ate_mask( blk, varargin )
-%
-% blk - The block whose mask will be modified
-% varargin - {'var', 'value', ...} pairs
-%
-% Cycles through the list of mask parameter variable names. Appends a new cell
-% with the variable value (extracted from varargin) as a string to a cell array if
-% value short enough, otherwise a call to its value in 'UserData'. Overwrites the
-% 'MaskValues' parameter with this new cell array. Essentially converts any pointers
-% or references to strings in the mask.
+% Apply explicit name/value overrides to a copied block's mask.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %                                                                             %
@@ -37,19 +26,19 @@
 
 function set_mask(blk,varargin)
 
-  % Match mask names to {variables, values} in varargin
   masknames = get_param(blk, 'MaskNames');
-  mv = {};
-  for i=1:length(masknames),
-
-      varname = masknames{i};
-      value = get_v(varname, varargin{:});
-
-      if( isa(value,'char')), mv{i} = value;
-      else, mv{i} = mat2str(value);
+  mv = get_param(blk, 'MaskValues');
+  for i = 1:2:numel(varargin)
+      key = varargin{i};
+      index = find(strcmp(masknames, key), 1);
+      if isempty(index)
+          warning('casper:test:UnknownMaskParameter', 'Unknown mask parameter "%s" on %s.', key, blk);
+          continue;
       end
-
+      value = varargin{i+1};
+      if ~ischar(value)
+          value = mat2str(value);
+      end
+      mv{index} = value;
   end
-  %Back populate mask parameter values
-  set_param(blk,'MaskValues',mv); 
-
+  set_param(blk, 'MaskValues', mv);

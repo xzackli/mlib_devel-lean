@@ -51,19 +51,47 @@ function test_init(blk, varargin)
   stop_first_fail = get_var('stop_first_fail', 'defaults', defaults, varargin{:});
   clog('got variables','test_init_detailed_trace');
 
+  original_path = path;
+  was_loaded = bdIsLoaded('casper_library');
+  original_file = '';
+  if was_loaded
+      require_clean_library('casper_library');
+      original_file = get_param('casper_library', 'FileName');
+      if ~isempty(original_file)
+          % Reloading the parent regenerates these libraries in its PostLoadFcn.
+          require_clean_library('casper_library_bus');
+          require_clean_library('casper_library_downconverter');
+      end
+  end
+  cleanup = onCleanup(@() restore_session(original_path, was_loaded, original_file));
+
   %make tests folder accessible
   addpath(tests_location);
   clog('added tests_location path','test_init_detailed_trace');
   %may not actually be testing casper_library so unpollute namespace
-  close_system('casper_library',0);
-  clog('closed casper_library','test_init_detailed_trace');
+  if was_loaded && ~isempty(original_file)
+      close_system('casper_library', 0);
+  end
 
   test_library('tests_file', tests_file, 'test_type', ...
   test_type, 'subsection', subsection, 'block', block, ...
-  'stop_first_fail', stop_first_fail);        
-  
-  %reload casper_library
-  load_system('casper_library');
-  rmpath(tests_location);
-
+  'stop_first_fail', stop_first_fail);
   clog('exiting test_init', 'trace');
+end
+
+function require_clean_library(name)
+  if bdIsLoaded(name) && strcmp(get_param(name, 'Dirty'), 'on')
+      error('casper:test:DirtyLibrary', 'Save or close the modified %s before running tests.', name);
+  end
+end
+
+function restore_session(original_path, was_loaded, original_file)
+  % Library callbacks can also change the path during restoration.
+  cleanup = onCleanup(@() path(original_path));
+  if was_loaded && ~bdIsLoaded('casper_library')
+      path(original_path);
+      load_system(original_file);
+  elseif ~was_loaded && bdIsLoaded('casper_library')
+      close_system('casper_library', 0);
+  end
+end
