@@ -24,11 +24,9 @@ Programmable Sync Delay
 
 Summary 
 --------
-Delay an infrequent boolean pulse by a run-time programmable number of
-enabled clocks. If the input pulse repeats before the output pulse is
-generated, an internal counter resets and that output pulse is never
-generated. When delay is changed, some randomly determined samples will
-be inserted/dropped from the buffered stream.
+Delay an infrequent boolean pulse by a programmable number of clock
+cycles. Each ``sync`` pulse samples ``delay`` and replaces any countdown
+whose output is still pending.
 
 Mask Parameters 
 ----------------
@@ -36,7 +34,8 @@ Mask Parameters
 +---------------------------+------------+------------------------------------+
 | Parameter                 | Variable   | Description                        |
 +===========================+============+====================================+
-| Max Delay (2\ :sup:`?`)   | MaxDelay   | The maximum length of the delay.   |
+| Max Delay (2\ :sup:`?`)   | MaxDelay   | Counter width in bits. Max delay   |
+|                           |            | is ``2^MaxDelay - 1`` clocks.      |
 +---------------------------+------------+------------------------------------+
 
 Ports 
@@ -45,17 +44,16 @@ Ports
 +-------------+-------+-------------+-------------------------------------------+
 | Port        | Dir   | Data Type   | Description                               |
 +=============+=======+=============+===========================================+
-| sync        | in    |  ???        | The boolean signal to be delayed.         |
+| sync        | in    |  ???        | Samples delay and starts the countdown.   |
 +-------------+-------+-------------+-------------------------------------------+
-| delay       | in    |  ???        | The run-time programmable delay length.   |
+| delay       | in    |  ???        | Delay in clocks, sampled on sync.         |
 +-------------+-------+-------------+-------------------------------------------+
 | sync\_out   | out   |  ???        | The delayed boolean signal.               |
 +-------------+-------+-------------+-------------------------------------------+
 
 Description 
 ------------
-Delay an infrequent boolean pulse by a run-time programmable number of
-enabled clocks. If the input pulse repeats before the output pulse is
-generated, an internal counter resets and that output pulse is never
-generated. When delay is changed, some randomly determined samples will
-be inserted/dropped from the buffered stream.
+The counter advances on each clock during a countdown. The block samples
+``delay`` only when ``sync`` is asserted. A new ``sync`` replaces any pending
+countdown. A pulse already due on that clock still appears at ``sync_out``.
+In the saved library block, a delay of zero produces no new output pulse.

@@ -32,7 +32,7 @@ Mask Parameters
 +----------------------------------+-----------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | Parameter                        | Variable              | Description                                                                                                                                                                                         |
 +==================================+=======================+=====================================================================================================================================================================================================+
-| Simulation Accumulation Length   | gen\_acc\_len         | The accumulation length that will be used for generation.                                                                                                                                           |
+| Simulation Accumulation Length   | sim\_acc\_len         | The accumulation length that will be used for generation.                                                                                                                                           |
 +----------------------------------+-----------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 | FFT Size                         | fft\_size             | The size of the FFT.                                                                                                                                                                                |
 +----------------------------------+-----------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -56,12 +56,20 @@ Ports
 
 Description 
 ------------
-The ``sync_gen`` block computes the sync pulse period as:
+With bit 0 of ``sync_period_sel`` set to 0, the sync pulse period ``P`` in
+clock cycles is computed from the mask parameters.
 
-|SyncPeriod|
+::
 
-This formula is derived in `Memo
+   P = scale * sim_acc_len * pfb_fir_taps * fft_size * LCM(reorder_vec) / fft_simult_inputs
+
+See `Memo
 #25 <https://github.com/casper-astro/publications/blob/master/Memos/files/sync_memo_v1.pdf>`__.
 
-.. |SyncPeriod| image:: ../../_static/img/sync_period.png
-   :class: tex
+With bit 0 of ``sync_period_sel`` set to 1, the unsigned 32-bit register
+``sync_period_var`` supplies the raw counter threshold ``T``. For an integer
+period ``3 <= P <= 4294967297``, write ``T = P - 2``. For example, write 6
+for an eight-clock period. Writing 8 gives a ten-clock period.
+
+A threshold of 0 (period two) can leave the counter stuck in reset after
+a manual sync.
