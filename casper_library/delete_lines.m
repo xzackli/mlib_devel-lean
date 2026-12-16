@@ -26,6 +26,14 @@ function delete_lines(cursys)
 % delete_lines(cursys)
 
 try
+    % A saved mask hash describes the completed drawing. A child mask can
+    % fail during rewiring, so expire the hash before deleting the first line.
+    data = get_param(cursys, 'UserData');
+    if isstruct(data) && isscalar(data) && isfield(data, 'state') && ...
+            isfield(data, 'parameters') && ~isempty(data.state)
+        data.state = [];
+        set_param(cursys, 'UserData', data);
+    end
     lines = get_param(cursys, 'Lines');
     for k=1:length(lines),
         delete_line(lines(k).Handle);

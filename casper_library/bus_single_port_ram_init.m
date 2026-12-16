@@ -40,7 +40,8 @@ function bus_single_port_ram_init(blk, varargin)
   
   check_mask_type(blk, 'bus_single_port_ram');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  state_args = {'defaults', defaults, 'drawing_version', 6, varargin{:}};
+  if same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
   xpos = 50; xinc = 80;
@@ -74,16 +75,19 @@ function bus_single_port_ram_init(blk, varargin)
   en_register               = get_var('en_register', 'defaults', defaults, varargin{:});
   en_implementation         = get_var('en_implementation', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
- 
   %default state, do nothing 
-  if (n_bits(1) == 0),
+  if ~isempty(n_bits) && n_bits(1) == 0,
+    invalidate_drawing(blk);
+    delete_lines(blk);
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+    save_state(blk, state_args{:});  % Save and back-populate mask parameter values
     clog('exiting bus_single_port_ram_init', {'trace', log_group});
     return;
   end
 
+  if isempty(init_vector) || isempty(n_bits),
+    error('Bus RAM requires a nonempty initialization matrix and data widths.');
+  end
   [riv, civ]  = size(init_vector);
   [rnb, cnb]  = size(n_bits);
   [rbp, cbp]  = size(bin_pts);
@@ -91,6 +95,37 @@ function bus_single_port_ram_init(blk, varargin)
   if (cnb ~= 1 && cbp ~= 1) && ((civ ~= cnb) || (civ ~= cbp)),
     clog('The number of columns in initialisation vector must match the number of values in binary point and number of bits parameter specifications', {'error', log_group});
     error('The number of columns in initialisation vector must match the number of values in binary point and number of bits parameter specifications');
+  end
+
+  validateattributes(max_fanout, {'numeric', 'logical'}, {'real', 'scalar'}, mfilename, 'max_fanout');
+  max_fanout = double(max_fanout);
+  if ~isfinite(max_fanout) || max_fanout < 1 || max_fanout ~= fix(max_fanout),
+    error('Maximum fanout must be a finite positive integer.');
+  end
+  block_ram = strcmp(mem_type, 'Block RAM');
+  if block_ram,
+    min_depth = 2;
+    max_depth = 2^17;
+  else
+    min_depth = 16;
+    max_depth = 2^16;
+  end
+  if riv > max_depth,
+    % Use the banked implementation's A port, with port B idle at row
+    % zero. Both address delays match so the shared misc tag follows A.
+    core_args = {'init_vector', init_vector, 'n_bits', n_bits, 'bin_pts', bin_pts, ...
+      'max_fanout', max_fanout, 'mem_type', mem_type, ...
+      'bram_optimization', bram_optimization, 'bram_latency', bram_latency, ...
+      'fan_latency', fan_latency, 'async_a', async, 'async_b', 'off', ...
+      'b_to_a_ratio_bits', 0, 'misc', misc, 'addrb_register', addr_register, ...
+      'addra_register', addr_register, 'addra_implementation', addr_implementation, ...
+      'dina_register', din_register, 'dina_implementation', din_implementation, ...
+      'wea_register', we_register, 'wea_implementation', we_implementation, ...
+      'ena_register', en_register, 'ena_implementation', en_implementation};
+    invalidate_drawing(blk);
+    draw_banked_single(blk, core_args, riv, block_ram, async, misc);
+    save_state(blk, state_args{:});
+    return;
   end
 
   %%%%%%%%%%%%%%%
@@ -126,6 +161,10 @@ function bus_single_port_ram_init(blk, varargin)
 
     %if we are going to go beyond Xilinx bounds, double the word width
     if (ctiv * bram_d) > maxy,
+      if max_word_size == 36,
+        error('Bus RAM layout needs %d tiles at 36 bits (%d units, limit %d).', ...
+          ctiv, ctiv * bram_d, maxy);
+      end
       clog(['doubling word size from ', num2str(max_word_size), ' to make space'], log_group);
       if      (max_word_size == 1), max_word_size = 2;
       elseif  (max_word_size == 2), max_word_size = 4;
@@ -143,17 +182,31 @@ function bus_single_port_ram_init(blk, varargin)
     end %if
   
     [rtiv, ctiv] = size(translated_init_vecs);
+    if rtiv == 0 || ctiv == 0,
+      error('Bus RAM requires a nonempty translated initialization matrix.');
+    end
   end %while
+
+  ram_depth = max(min_depth, rtiv);
+  addr_bits = ceil(log2(ram_depth));
+  row_bits = max(1, ceil(log2(rtiv)));
+  async_read = strcmp(async, 'on');
+  if ~block_ram || async_read, ram_depth = 2^addr_bits; end
+  addr_latency = fan_latency * strcmp(addr_register, 'on');
 
   clog([num2str(ctiv), ' brams required'], log_group);
 
   replication = ceil(ctiv/max_fanout);
+  validateattributes(replication, {'double'}, {'scalar', 'finite', 'integer', 'positive', '<=', ctiv}, mfilename, 'replication');
   clog(['replication factor of ', num2str(replication), ' required'], log_group);
 
   if (cnb == 1),
     n_bits  = repmat(n_bits, 1, civ);
     bin_pts = repmat(bin_pts, 1, civ);
   end %if
+
+  invalidate_drawing(blk);
+  delete_lines(blk);
 
   ypos_tmp  = ypos;
   
@@ -199,15 +252,30 @@ function bus_single_port_ram_init(blk, varargin)
   ypos_tmp  = ypos; %reset ypos
 
   % replicate addr
-  if strcmp(addr_register, 'on'), latency = fan_latency;
-  else, latency = 0;
-  end
   ypos_tmp  = ypos_tmp + bus_expand_d*ctiv/2;
+  reuse_block(blk, 'unsigned_addr', 'xbsIndex_r4/Reinterpret', ...
+    'force_arith_type', 'on', 'arith_type', 'Unsigned', 'force_bin_pt', 'on', 'bin_pt', '0', ...
+    'Position', [xpos-93 ypos_tmp-10 xpos-70 ypos_tmp+10]);
+  add_line(blk, 'addr/1', 'unsigned_addr/1');
+  reuse_block(blk, 'addr_zero', 'xbsIndex_r4/Constant', ...
+    'const', '0', 'arith_type', 'Unsigned', 'n_bits', num2str(row_bits), 'bin_pt', '0', ...
+    'Position', [xpos-93 ypos_tmp+14 xpos-70 ypos_tmp+30]);
+  addr_source = 'addr_zero/1';
+  if rtiv > 1,
+    % Full-precision OR with zero extends short inputs to row_bits and
+    % preserves wider inputs for the legacy MSB slices of the replicated bus.
+    reuse_block(blk, 'row_bus', 'xbsIndex_r4/Logical', ...
+      'logical_function', 'OR', 'inputs', '2', 'precision', 'Full', 'align_bp', 'on', 'latency', '0', 'en', 'off', ...
+      'Position', [xpos-65 ypos_tmp-10 xpos-35 ypos_tmp+10]);
+    add_line(blk, 'unsigned_addr/1', 'row_bus/1');
+    add_line(blk, 'addr_zero/1', 'row_bus/2');
+    addr_source = 'row_bus/1';
+  end
   reuse_block(blk, 'rep_addr', 'casper_library_bus/bus_replicate', ...
-    'replication', num2str(replication), 'csp_latency', num2str(latency), 'misc', 'off', ...
+    'replication', num2str(replication), 'csp_latency', num2str(addr_latency), 'misc', 'off', ...
     'implementation', addr_implementation, ... 
     'Position', [xpos-rep_w/2 ypos_tmp-rep_d/2 xpos+rep_w/2 ypos_tmp+rep_d/2]);
-  add_line(blk, 'addr/1', 'rep_addr/1');
+  add_line(blk, addr_source, 'rep_addr/1');
   ypos_tmp  = ypos_tmp + bus_expand_d*ctiv/2 + yinc;
 
   % delay din
@@ -263,7 +331,7 @@ function bus_single_port_ram_init(blk, varargin)
   ypos_tmp  = ypos + bus_expand_d*ctiv/2;
   reuse_block(blk, 'debus_addr', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of equal size', 'outputNum', num2str(replication), ...
-    'outputWidth', mat2str(repmat(ceil(log2(rtiv)), 1, replication)), ...
+    'outputWidth', mat2str(repmat(row_bits, 1, replication)), ...
     'outputBinaryPt', mat2str(zeros(1, replication)), ...
     'outputArithmeticType', mat2str(zeros(1,replication)), 'show_format', 'on', 'outputToWorkspace', 'off', ...
     'variablePrefix', '', 'outputToModelAsWell', 'on', ...
@@ -319,7 +387,7 @@ function bus_single_port_ram_init(blk, varargin)
     % delay misc
     ypos_tmp = ypos_tmp + del_d/2;
     reuse_block(blk, 'dmisc0', 'xbsIndex_r4/Delay', ...
-      'latency', num2str(fan_latency), 'reg_retiming', 'on', ...
+      'latency', num2str(addr_latency), 'reg_retiming', 'on', ...
       'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
     ypos_tmp = ypos_tmp + del_d/2 + yinc;
     add_line(blk, 'misci/1', 'dmisc0/1');
@@ -334,6 +402,75 @@ function bus_single_port_ram_init(blk, varargin)
   ypos_tmp  = ypos;
   xpos      = xpos + xinc + bram_w/2;
 
+  % Compare the full input. Delay the invalid flag so its initial zero
+  % matches the initially valid row-zero address on the RAM inputs.
+  reuse_block(blk, 'last_addr', 'xbsIndex_r4/Constant', ...
+    'const', num2str(rtiv-1), 'arith_type', 'Unsigned', 'n_bits', num2str(addr_bits), 'bin_pt', '0', ...
+    'Position', [xpos-200 ypos-40 xpos-180 ypos-24]);
+  reuse_block(blk, 'invalid_addr', 'xbsIndex_r4/Relational', ...
+    'mode', 'a>b', 'latency', '0', 'en', 'off', ...
+    'Position', [xpos-165 ypos-40 xpos-135 ypos-20]);
+  reuse_block(blk, 'invalid_addr_d', 'xbsIndex_r4/Delay', ...
+    'latency', num2str(addr_latency), 'reg_retiming', 'on', ...
+    'Position', [xpos-115 ypos-40 xpos-85 ypos-20]);
+  reuse_block(blk, 'legal_addr', 'xbsIndex_r4/Inverter', 'latency', '0', ...
+    'Position', [xpos-65 ypos-40 xpos-35 ypos-20]);
+  add_line(blk, 'unsigned_addr/1', 'invalid_addr/1');
+  add_line(blk, 'last_addr/1', 'invalid_addr/2');
+  add_line(blk, 'invalid_addr/1', 'invalid_addr_d/1');
+  add_line(blk, 'invalid_addr_d/1', 'legal_addr/1');
+  in_range = 'legal_addr/1';
+  if ram_depth > rtiv && 2^row_bits > rtiv,
+    % A wide input can yield different rows in consecutive MSB slices.
+    % Accept the word only if every registered slice addresses a logical row.
+    reuse_block(blk, 'word_in_range', 'xbsIndex_r4/Logical', ...
+      'logical_function', 'AND', 'inputs', num2str(replication+1), 'latency', '0', 'en', 'off', ...
+      'Position', [xpos-58 ypos xpos-33 ypos+max(20, 6*(replication+1))]);
+    add_line(blk, in_range, 'word_in_range/1');
+    for group = 1:replication,
+      y = ypos + (group-1)*(bram_d+yinc);
+      check = ['legal_row', num2str(group)];
+      reuse_block(blk, check, 'xbsIndex_r4/Relational', ...
+        'mode', 'a<=b', 'latency', '0', 'en', 'off', ...
+        'Position', [xpos-165 y+14 xpos-135 y+34]);
+      add_line(blk, ['debus_addr/', num2str(group)], [check, '/1']);
+      add_line(blk, 'last_addr/1', [check, '/2']);
+      add_line(blk, [check, '/1'], ['word_in_range/', num2str(group+1)]);
+    end
+    in_range = 'word_in_range/1';
+  end
+  if ~async_read && ram_depth > rtiv,
+    reuse_block(blk, 'sim_legal', 'xbsIndex_r4/Gateway Out', 'hdl_port', 'off', ...
+      'Position', [xpos ypos-40 xpos+30 ypos-20]);
+    reuse_block(blk, 'assert_addr_in_range', 'simulink/Model Verification/Assertion', ...
+      'StopWhenAssertionFail', 'on', 'Position', [xpos+45 ypos-40 xpos+75 ypos-20]);
+    add_line(blk, in_range, 'sim_legal/1');
+    add_line(blk, 'sim_legal/1', 'assert_addr_in_range/1');
+  end
+
+  row_sources = cell(1, replication);
+  write_sources = cell(1, replication);
+  for group = 1:replication,
+    y = ypos + (group-1)*(bram_d+yinc);
+    row_sources{group} = ['debus_addr/', num2str(group)];
+    if addr_bits > row_bits,
+      % Minimum-depth RAMs need extra zero MSBs after each logical row is sliced.
+      extend = ['extend_row', num2str(group)];
+      reuse_block(blk, extend, 'xbsIndex_r4/Convert', ...
+        'arith_type', 'Unsigned', 'n_bits', num2str(addr_bits), 'bin_pt', '0', 'latency', '0', ...
+        'Position', [xpos-130 y-10 xpos-100 y+10]);
+      add_line(blk, row_sources{group}, [extend, '/1']);
+      row_sources{group} = [extend, '/1'];
+    end
+    accepted = in_range;
+    if async_read,
+      accepted = qualify_control(blk, ['read_en', num2str(group)], ...
+        ['debus_en/', num2str(group)], in_range, xpos-160, y);
+    end
+    write_sources{group} = qualify_control(blk, ['write_en', num2str(group)], ...
+      ['debus_we/', num2str(group)], accepted, xpos-75, y);
+  end
+
   for bram_index = 1:ctiv,
 
     % bram self
@@ -345,6 +482,7 @@ function bus_single_port_ram_init(blk, varargin)
     % get the values back)
 
     initVector = translated_init_vecs(:, bram_index)';
+    if rtiv < ram_depth, initVector(ram_depth) = 0; end
     UserData = struct('initVector', double(initVector));
 
     ypos_tmp  = ypos_tmp + bram_d/2; 
@@ -352,7 +490,7 @@ function bus_single_port_ram_init(blk, varargin)
     clog(['adding ', bram_name], log_group);
     reuse_block(blk, bram_name, 'xbsIndex_r4/Single Port RAM', ...
       'UserData', UserData, 'UserDataPersistent', 'on', ...
-      'depth', num2str(rtiv), 'write_mode', 'Read Before Write', 'en', async, 'optimize', bram_optimization, ...
+      'depth', num2str(ram_depth), 'write_mode', 'Read Before Write', 'en', 'off', 'optimize', bram_optimization, ...
       'distributed_mem', mem_type, 'latency', num2str(bram_latency), ...
       'Position', [xpos-bram_w/2 ypos_tmp-bram_d/2 xpos+bram_w/2 ypos_tmp+bram_d/2]);
     clog(['done adding ', bram_name], 'bus_single_port_ram_init_desperate_debug');
@@ -364,25 +502,21 @@ function bus_single_port_ram_init(blk, varargin)
    
     % bram connections to replication and debus blocks
     rep_index = mod(bram_index-1, replication) + 1; %replicated index to use
-    add_line(blk, ['debus_addr/', num2str(rep_index)], [bram_name, '/1']);
+    add_line(blk, row_sources{rep_index}, [bram_name, '/1']);
     add_line(blk, ['debus_din/', num2str(bram_index)], [bram_name, '/2']);
-    add_line(blk, ['debus_we/', num2str(rep_index)], [bram_name, '/3']);
-
-    if strcmp(async, 'on'), 
-      add_line(blk, ['debus_en/', num2str(rep_index)], [bram_name, '/4']);
-    end %if 
+    add_line(blk, write_sources{rep_index}, [bram_name, '/3']);
 
   end %for 
 
   % delay for enables and misc
 
-  if strcmp(async, 'on'),
+  if async_read,
     ypos_tmp = ypos_tmp + del_d/2;
     reuse_block(blk, 'den', 'xbsIndex_r4/Delay', ...
       'latency', num2str(bram_latency), 'reg_retiming', 'on', ...
       'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
     ypos_tmp = ypos_tmp + yinc + del_d/2;
-    add_line(blk, ['debus_en/',num2str(replication)], 'den/1');
+    add_line(blk, accepted, 'den/1');
   end;
   
   if strcmp(misc, 'on'),
@@ -451,8 +585,77 @@ function bus_single_port_ram_init(blk, varargin)
   % When finished drawing blocks and lines, remove all unused blocks.
   clean_blocks(blk);
 
-  save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+  save_state(blk, state_args{:});  % Save and back-populate mask parameter values
 
   clog('exiting bus_single_port_ram_init', {'trace', log_group});
 
 end %function bus_single_port_ram_init
+
+function invalidate_drawing(blk)
+  previous = get_param(blk, 'UserData');
+  if isstruct(previous) && isfield(previous, 'state'),
+    previous.state = [];
+    set_param(blk, 'UserData', previous);
+  end
+end
+
+function draw_banked_single(blk, core_args, depth, block_ram, async, misc)
+  % The parent owns this generated subsystem. Pass evaluated mask values
+  % directly so changes to the initializer propagate even at fixed geometry.
+  core = [blk, '/banked_ram'];
+  if getSimulinkBlockHandle(core) == -1,
+    add_block('built-in/SubSystem', core, 'Mask', 'on', 'MaskSelfModifiable', 'on', ...
+      'MaskType', 'bus_single_port_ram_banks', 'Position', [200 50 285 195]);
+  end
+  bus_dual_port_ram_init(core, core_args{:});
+  delete_lines(blk);
+  inputs = {'addr', 'din', 'we'};
+  core_ports = [1 2 3];
+  next = 5 + 2*block_ram;
+  if strcmp(async, 'on'),
+    inputs{end+1} = 'en';
+    core_ports(end+1) = next;
+    next = next+1;
+  end
+  if strcmp(misc, 'on'),
+    inputs{end+1} = 'misci';
+    core_ports(end+1) = next;
+  end
+  for index = 1:numel(inputs),
+    y = 35*index;
+    reuse_block(blk, inputs{index}, 'built-in/Inport', 'Port', num2str(index), ...
+      'Position', [40 y 70 y+14]);
+    add_line(blk, [inputs{index}, '/1'], ['banked_ram/', num2str(core_ports(index))]);
+  end
+  reuse_block(blk, 'idle_addr_b', 'xbsIndex_r4/Constant', 'arith_type', 'Unsigned', ...
+    'const', '0', 'bin_pt', '0', 'n_bits', num2str(ceil(log2(depth))), ...
+    'Position', [110 200 145 220]);
+  add_line(blk, 'idle_addr_b/1', 'banked_ram/4');
+  if block_ram,
+    reuse_block(blk, 'idle_we_b', 'xbsIndex_r4/Constant', 'arith_type', 'Boolean', ...
+      'const', '0', 'Position', [110 235 145 255]);
+    add_line(blk, 'din/1', 'banked_ram/5');
+    add_line(blk, 'idle_we_b/1', 'banked_ram/6');
+  end
+  reuse_block(blk, 'unused_b', 'built-in/Terminator', 'Position', [350 80 365 95]);
+  add_line(blk, 'banked_ram/2', 'unused_b/1');
+  outputs = {'dout'};
+  if strcmp(async, 'on'), outputs{end+1} = 'dvalid'; end
+  if strcmp(misc, 'on'), outputs{end+1} = 'misco'; end
+  for index = 1:numel(outputs),
+    y = 50*index;
+    reuse_block(blk, outputs{index}, 'built-in/Outport', 'Port', num2str(index), ...
+      'Position', [380 y 410 y+14]);
+    add_line(blk, ['banked_ram/', num2str(index + (index > 1))], [outputs{index}, '/1']);
+  end
+  clean_blocks(blk);
+end
+
+function output = qualify_control(blk, name, input, qualifier, xpos, ypos)
+  reuse_block(blk, name, 'xbsIndex_r4/Logical', ...
+    'logical_function', 'AND', 'inputs', '2', 'latency', '0', 'en', 'off', ...
+    'Position', [xpos-15 ypos-10 xpos+15 ypos+10]);
+  add_line(blk, input, [name, '/1']);
+  add_line(blk, qualifier, [name, '/2']);
+  output = [name, '/1'];
+end

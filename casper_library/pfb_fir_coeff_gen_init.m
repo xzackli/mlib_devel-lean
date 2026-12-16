@@ -130,18 +130,29 @@ function pfb_fir_coeff_gen_init(blk, varargin)
   %%%%%%%%%%%%%%%%%%%%%%%%%%
 
   % address generation
-  reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
-    'cnt_type', 'Free Running', 'operation', 'Up', 'start_count', '0', 'cnt_by_val', '1', ...
-    'n_bits', num2str(pfb_size-n_inputs), 'arith_type', 'Unsigned', 'bin_pt', '0', ...
-    'rst', 'on', 'en', async, ...
-    'Position', [95 211 145 264]);
-  add_line(blk, 'sync/1', 'counter/1'); 
+  phase_bits = pfb_size - n_inputs;
+  forward_address = 'counter/1';
+  reverse_address = 'inverter/1';
+  if phase_bits == 0,
+    reuse_block(blk, 'phase_zero', 'xbsIndex_r4/Constant', ...
+      'const', '0', 'arith_type', 'Unsigned', 'n_bits', '1', 'bin_pt', '0', ...
+      'Position', [95 228 145 248]);
+    forward_address = 'phase_zero/1';
+    reverse_address = forward_address;
+  else
+    reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
+      'cnt_type', 'Free Running', 'operation', 'Up', 'start_count', '0', 'cnt_by_val', '1', ...
+      'n_bits', num2str(phase_bits), 'arith_type', 'Unsigned', 'bin_pt', '0', ...
+      'rst', 'on', 'en', async, ...
+      'Position', [95 211 145 264]);
+    add_line(blk, 'sync/1', 'counter/1');
 
-  %we invert the address to get address for the other half of the taps
-  reuse_block(blk, 'inverter', 'xbsIndex_r4/Inverter', ...
-    'latency', '0', 'Position', [175 318 210 342]);
-  add_line(blk, 'counter/1', 'inverter/1'); 
- 
+    % Invert the address for the other half of the taps.
+    reuse_block(blk, 'inverter', 'xbsIndex_r4/Inverter', ...
+      'latency', '0', 'Position', [175 318 210 342]);
+    add_line(blk, forward_address, 'inverter/1');
+  end
+
   % ROM generation
   outputs_required = 2^n_inputs*(n_taps/2); 
   
@@ -183,8 +194,8 @@ function pfb_fir_coeff_gen_init(blk, varargin)
           'dinb_register', 'off', 'dinb_implementation', 'behavioral', ...
           'web_register', 'off', 'web_implementation', 'behavioral', ...
           'Position', [330 226 385 404]);
-  add_line(blk, 'counter/1', 'rom/1');
-  add_line(blk, 'inverter/1', 'rom/4');
+  add_line(blk, forward_address, 'rom/1');
+  add_line(blk, reverse_address, 'rom/4');
   add_line(blk, 'rom_din/1', 'rom/2');
   add_line(blk, 'rom_din/1', 'rom/5');
   add_line(blk, 'rom_we/1', 'rom/3');
@@ -220,7 +231,8 @@ function pfb_fir_coeff_gen_init(blk, varargin)
 
     reuse_block(blk, 'en', 'built-in/Inport', 'Port', '3', ...
       'Position', [15 243 45 257]);
-    add_line(blk, 'en/1', 'counter/2');  
+    if phase_bits > 0, add_line(blk, 'en/1', 'counter/2');
+    end
  
     reuse_block(blk, 'den0', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
       'latency', num2str(fan_latency+bram_latency), ...

@@ -53,7 +53,8 @@ function pfb_fir_generic_init(blk, varargin)
   
   check_mask_type(blk, 'pfb_fir_generic');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  state_args = {'defaults', defaults, 'drawing_version', 1, varargin{:}};
+  if same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
   n_streams                   = get_var('n_streams', 'defaults', defaults, varargin{:});
@@ -83,6 +84,12 @@ function pfb_fir_generic_init(blk, varargin)
   coeffs_bram_optimization    = get_var('coeffs_bram_optimization', 'defaults', defaults, varargin{:});
   delays_bram_optimization    = get_var('delays_bram_optimization', 'defaults', defaults, varargin{:});
 
+  % A child mask can fail after these lines are removed.
+  previous = get_param(blk, 'UserData');
+  if isstruct(previous) && isfield(previous, 'state'),
+    previous.state = [];
+    set_param(blk, 'UserData', previous);
+  end
   delete_lines(blk);
   
   
@@ -121,7 +128,7 @@ function pfb_fir_generic_init(blk, varargin)
   if TotalTaps == 0,
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
-    save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+    save_state(blk, state_args{:});  % Save and back-populate mask parameter values
     clog('exiting pfb_fir_generic_init','trace');
     return;
   end
@@ -394,7 +401,7 @@ function pfb_fir_generic_init(blk, varargin)
 
   clean_blocks(blk);
   set_param(blk, 'AttributesFormatString', '');
-  save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+  save_state(blk, state_args{:});  % Save and back-populate mask parameter values
   clog('exiting pfb_fir_generic_init','trace');
 
 end % pfb_fir_generic_init
