@@ -27,8 +27,9 @@ cursys = blk;
 set_param(cursys, 'LinkStatus', 'inactive');
 
 % rename gateways
-gwi_name = 'Gateway In Block';
-gateway_ins = find_system(cursys, 'searchdepth', 1, 'FollowLinks', 'on', 'lookundermasks', 'all', 'masktype', gwi_name);
+gwi_name = '^(Xilinx )?Gateway In Block$';
+gateway_ins = find_system(cursys, 'searchdepth', 1, 'FollowLinks', 'on', ...
+    'lookundermasks', 'all', 'RegExp', 'on', 'masktype', gwi_name);
 for i = 1 : length(gateway_ins)
     gw = gateway_ins{i};
     if regexp(get_param(gw, 'Name'), '_tx_afull$')
@@ -65,8 +66,9 @@ for i = 1 : length(gateway_ins)
         errordlg(['Unknown gateway: ', get_param(gw, 'Parent'), '/', get_param(gw, 'Name')]);
     end
 end
-gwo_name = 'Gateway Out Block';
-gateway_outs = find_system(cursys, 'searchdepth', 1, 'FollowLinks', 'on', 'lookundermasks', 'all', 'masktype', gwo_name);
+gwo_name = '^(Xilinx )?Gateway Out Block$';
+gateway_outs = find_system(cursys, 'searchdepth', 1, 'FollowLinks', 'on', ...
+    'lookundermasks', 'all', 'RegExp', 'on', 'masktype', gwo_name);
 for i = 1 : length(gateway_outs)
     gw = gateway_outs{i};
     if regexp(get_param(gw, 'Name'), '_rst$')
@@ -233,7 +235,7 @@ function draw_errorcounter(sys, ypos, targetname, frame_len, eof_tag, source_tag
     end
 end
 
-function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
+function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag, use_ack)
     fromdbg_name = [targetname, '_fromdbg'];
     fromeof_name = [targetname, '_fromeof'];
     fromsrc_name = [targetname, '_fromsrc'];
@@ -242,6 +244,11 @@ function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
     ed_name = [targetname, '_ed'];
     delay_name1 = [targetname, '_del1'];
     delay_name2 = [targetname, '_del2'];
+    % Remove the edge detector saved by older masks before wiring the enable.
+    delete_block_lines([sys, '/', ed_name]);
+    if getSimulinkBlockHandle([sys, '/', ed_name]) ~= -1
+        delete_block([sys, '/', ed_name]);
+    end
     if strcmp(get_param(sys, targetname), 'on')
         reuse_block(sys, fromdbg_name, 'built-in/from', ...
             'GotoTag', 'debug_rst', ...
@@ -256,11 +263,8 @@ function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
             'reg_retiming', 'on', 'latency', '1', ...
             'Position', [430 ypos 450 ypos+25]);
         reuse_block(sys, and_name, 'xbsIndex_r4/Logical', ...
-            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', '2', ...
+            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', num2str(2 + use_ack), ...
             'latency', '1', 'Position', [480 ypos 530 ypos+45]);
-        reuse_block(sys, ed_name, 'casper_library_misc/edge_detect', ...
-            'edge', 'Rising', 'polarity', 'Active High',...
-            'Position', [580 ypos 630 ypos+20]);
         reuse_block(sys, ctr_name, 'xbsIndex_r4/Counter', ...
             'arith_type', 'Unsigned', 'n_bits', debug_ctr_width, 'explicit_period', 'Explicit', ...
             'period', '1', 'use_behavioral_HDL', 'on', 'rst', 'on', 'en', 'on', ...
@@ -274,10 +278,21 @@ function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
             'sim_port', 'no', 'Position', [820 ypos 870 ypos+20]);
         try add_line(sys, [fromeof_name, '/1'], [and_name, '/1']); catch e, end
         try add_line(sys, [fromsrc_name, '/1'], [and_name, '/2']); catch e, end
-        try add_line(sys, [and_name, '/1'], [ed_name, '/1']); catch e, end
+        if use_ack
+            % Use the Boolean ACK at the gateway, in the same cycle as valid and EOF.
+            and_ports = get_param([sys, '/', and_name], 'PortHandles');
+            if get_param(and_ports.Inport(3), 'Line') == -1
+                gateway = get_param([sys, '/', clear_name([sys, '_rx_ack'])], 'PortHandles');
+                ack_line = get_param(gateway.Inport(1), 'Line');
+                add_line(sys, get_param(ack_line, 'SrcPortHandle'), and_ports.Inport(3));
+            end
+        end
         try add_line(sys, [fromdbg_name, '/1'], [delay_name1, '/1']); catch e, end
         try add_line(sys, [delay_name1, '/1'], [ctr_name, '/1']); catch e, end
-        try add_line(sys, [ed_name, '/1'], [ctr_name, '/2']); catch e, end
+        ph = get_param([sys, '/', ctr_name], 'PortHandles');
+        if get_param(ph.Inport(2), 'Line') == -1
+            add_line(sys, [and_name, '/1'], [ctr_name, '/2']);
+        end
         try add_line(sys, [ctr_name, '/1'], [delay_name2, '/1']); catch e, end
         try add_line(sys, [delay_name2, '/1'], [targetname, '/1']); catch e, end
     else
@@ -285,7 +300,6 @@ function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
         try delete_block_lines([sys, '/', fromeof_name], false); catch e, end
         try delete_block_lines([sys, '/', fromsrc_name], false); catch e, end
         try delete_block_lines([sys, '/', and_name], false); catch e, end
-        try delete_block_lines([sys, '/', ed_name], false); catch e, end
         try delete_block_lines([sys, '/', targetname], false); catch e, end
         try delete_block_lines([sys, '/', ctr_name], false); catch e, end
         try delete_block_lines([sys, '/', delay_name1], false); catch e, end
@@ -294,7 +308,6 @@ function draw_rxcounter(sys, ypos, targetname, eof_tag, source_tag)
         try delete_block([sys, '/', fromsrc_name]); catch e, end
         try delete_block([sys, '/', delay_name1]); catch e, end
         try delete_block([sys, '/', and_name]); catch e, end
-        try delete_block([sys, '/', ed_name]); catch e, end
         try delete_block([sys, '/', targetname]); catch e, end
         try delete_block([sys, '/', ctr_name]); catch e, end
     end
@@ -304,7 +317,7 @@ SPACING = 80;
 
 % tx counter
 starty = 850;
-draw_rxcounter(cursys, starty, 'txctr', 'gtx_eof', 'gtx_valid');
+draw_rxcounter(cursys, starty, 'txctr', 'gtx_eof', 'gtx_valid', false);
 
 % tx error counter
 starty = starty + SPACING;
@@ -324,7 +337,7 @@ draw_counter(cursys, starty, 'txvldctr', 'gtx_valid')
 
 % rx counter
 starty = starty + SPACING;
-draw_rxcounter(cursys, starty, 'rxctr', 'grx_eof', 'grx_valid')
+draw_rxcounter(cursys, starty, 'rxctr', 'grx_eof', 'grx_valid', true)
 
 % rx error counter
 starty = starty + SPACING;

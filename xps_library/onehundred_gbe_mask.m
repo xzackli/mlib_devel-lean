@@ -50,10 +50,10 @@ cursys = blk;
 set_param(cursys, 'LinkStatus', 'inactive');
 
 % rename gateways
-gwi_name = 'Gateway In Block';
-gwo_name = 'Gateway Out Block';
+gwi_name = '^(Xilinx )?Gateway In Block$';
+gwo_name = '^(Xilinx )?Gateway Out Block$';
 gateway_ins = find_system(cursys, 'searchdepth', 1, 'FollowLinks', ...
-    'on', 'lookundermasks', 'all', 'masktype', gwi_name);
+    'on', 'lookundermasks', 'all', 'RegExp', 'on', 'masktype', gwi_name);
 for ctr = 1 : length(gateway_ins)
     gw = gateway_ins{ctr};
     if regexp(get_param(gw, 'Name'), '_tx_afull$')
@@ -93,7 +93,7 @@ for ctr = 1 : length(gateway_ins)
 end
 gateway_outs = find_system(cursys, 'searchdepth', 1, ...
     'FollowLinks', 'on', 'lookundermasks', 'all', ...
-    'masktype', gwo_name);
+    'RegExp', 'on', 'masktype', gwo_name);
 for ctr = 1 : length(gateway_outs)
     gw = gateway_outs{ctr};
     if regexp(get_param(gw, 'Name'), '_rst$')
@@ -139,7 +139,7 @@ catch
     debug_ctr_width = '16';
 end
 
-% is this a recent version of the 40gbe block, with pipeline delays?
+% Select the same pipeline stage as the existing RX debug taps.
 try
     test_name = [cursys, '/pipeline_led_up'];
     get_param(test_name, 'Mask');
@@ -147,7 +147,38 @@ try
 catch
     pipe_no_pipe = cursys;
 end
-valid_source = 'rx_dv_or';
+valid_source = 'rx_debug_valid';
+if counter_enabled(cursys, 'rxctr') || counter_enabled(cursys, 'rxerrctr') || ...
+        counter_enabled(cursys, 'rxvldctr') || ~strcmp(get_param(cursys, 'rxsnaplen'), '0 - no snap')
+    valid_tap = clear_name([pipe_no_pipe, '_rx_valid']);
+    if getSimulinkBlockHandle([cursys, '/', valid_tap]) == -1
+        error('Missing 100 GbE RX-valid source "%s" in "%s".', valid_tap, cursys);
+    end
+    reuse_block(cursys, 'rx_debug_zero', 'xbsIndex_r4/Constant', ...
+        'arith_type', 'Unsigned', 'const', '0', 'n_bits', '1', 'bin_pt', '0', ...
+        'Position', [1180 460 1220 480]);
+    reuse_block(cursys, valid_source, 'xbsIndex_r4/Relational', ...
+        'mode', 'a!=b', 'op_type', 'Bool', 'latency', '0', ...
+        'Position', [1250 410 1300 465]);
+    % A nonzero comparison handles both scalar and multi-bit gateway valid.
+    delete_block_lines([cursys, '/', valid_source]);
+    add_line(cursys, [valid_tap, '/1'], [valid_source, '/1']);
+    add_line(cursys, 'rx_debug_zero/1', [valid_source, '/2']);
+else
+    delete_block_lines_s([cursys, '/', valid_source]);
+    delete_block_s([cursys, '/', valid_source]);
+    delete_block_s([cursys, '/rx_debug_zero']);
+end
+
+function enabled = counter_enabled(sys, name)
+    enabled = strcmp(get_param(sys, name), 'on');
+    try
+        enabled = (enabled || strcmp(get_param(sys, 'debug_en_all'), 'on')) && ...
+            ~strcmp(get_param(sys, 'debug_dis_all'), 'on');
+    catch
+        % Older masks only expose the individual counter checkboxes.
+    end
+end
 
 function draw_counter(sys, xpos, ypos, targetname, sourcename)
     ctr_name = [targetname, '_ctr'];
@@ -155,19 +186,7 @@ function draw_counter(sys, xpos, ypos, targetname, sourcename)
     delete_block_lines_s([sys, '/', targetname]);
     delete_block_lines_s([sys, '/', ctr_name]);
     delete_block_lines_s([sys, '/', delay_name]);
-    draw_block = false;
-    try
-        if ((strcmp(get_param(sys, targetname), 'on') == 1) || ...
-           (strcmp(get_param(sys, 'debug_en_all'), 'on') == 1)) && ...
-           (strcmp(get_param(sys, 'debug_dis_all'), 'on') == 0)
-            draw_block = true;
-        end
-    catch
-        if strcmp(get_param(sys, targetname), 'on') == 1
-            draw_block = true;
-        end
-    end
-    if draw_block
+    if counter_enabled(sys, targetname)
         reuse_block(sys, delay_name, 'xbsIndex_r4/Delay', ...
             'reg_retiming', 'on', 'latency', '1', ...
             'Position', [xpos ypos xpos+20 ypos+25]);
@@ -182,7 +201,11 @@ function draw_counter(sys, xpos, ypos, targetname, sourcename)
             'Position', [xpos+50 ypos xpos+100 ypos+45]);
         add_line_s(sys, 'debug_rst/1', [delay_name, '/1']);
         add_line_s(sys, [delay_name, '/1'], [ctr_name, '/1']);
-        add_line_s(sys, [sourcename, '/1'], [ctr_name, '/2']);
+        if strcmp(sourcename, valid_source)
+            add_line(sys, [sourcename, '/1'], [ctr_name, '/2']);
+        else
+            add_line_s(sys, [sourcename, '/1'], [ctr_name, '/2']);
+        end
         add_line_s(sys, [ctr_name, '/1'], [targetname, '/1']);
     else
         delete_block_s([sys, '/', delay_name]);
@@ -201,19 +224,7 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
     delete_block_lines_s([sys, '/', targetname]);
     delete_block_lines_s([sys, '/', ctr_name]);
     delete_block_lines_s([sys, '/', delay_name]);
-    draw_block = false;
-    try
-        if ((strcmp(get_param(sys, targetname), 'on') == 1) || ...
-           (strcmp(get_param(sys, 'debug_en_all'), 'on') == 1)) && ...
-           (strcmp(get_param(sys, 'debug_dis_all'), 'on') == 0)
-            draw_block = true;
-        end
-    catch
-        if strcmp(get_param(sys, targetname), 'on') == 1
-            draw_block = true;
-        end
-    end
-    if draw_block
+    if counter_enabled(sys, targetname)
         reuse_block(sys, delay_name, 'xbsIndex_r4/Delay', ...
             'reg_retiming', 'on', 'latency', '1', ...
             'Position', [xpos ypos xpos+20 ypos+25]);
@@ -232,7 +243,7 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
             'arith_type', 'Unsigned', 'n_bits', debug_ctr_width, 'explicit_period', 'Explicit', ...
             'period', '1', 'use_behavioral_HDL', 'on', 'rst', 'on', 'en', 'on', ...
             'Position', [xpos+50 ypos xpos+100 ypos+45]);
-        add_line_s(sys, [sourcevalid, '/1'], [errchk_name, '/1']);
+        add_line(sys, [sourcevalid, '/1'], [errchk_name, '/1']);
         add_line_s(sys, [sourceeof, '/1'], [errchk_name, '/2']);
         add_line_s(sys, [nobad_name, '/1'], [errchk_name, '/3']);
         add_line_s(sys, 'debug_rst/1', [delay_name, '/1']);
@@ -248,57 +259,57 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
     end
 end
 
-function draw_rxcounter(sys, xpos, ypos, targetname, sourceeof, sourcevalid)
+function draw_packet_counter(sys, xpos, ypos, targetname, sourceeof, sourcevalid, sourceready)
     ctr_name = [targetname, '_ctr'];
     and_name = [targetname, '_and'];
     ed_name = [targetname, '_ed'];
     delay_name = [targetname, '_del'];
-    draw_block = false;
-    try
-        if ((strcmp(get_param(sys, targetname), 'on') == 1) || ...
-           (strcmp(get_param(sys, 'debug_en_all'), 'on') == 1)) && ...
-           (strcmp(get_param(sys, 'debug_dis_all'), 'on') == 0)
-            draw_block = true;
+    draw_block = counter_enabled(sys, targetname);
+    reset_latency = '1';  % One clock in the valid/EOF AND.
+    if draw_block && strcmp(targetname, 'rxctr') && strcmp(pipe_no_pipe, 'pipeline')
+        eof_tap = [sys, '/', sourceeof];
+        if any(strcmp(get_param(eof_tap, 'MaskNames'), 'csp_latency'))
+            tap_latency = get_param(eof_tap, 'csp_latency');
+        else
+            tap_latency = get_param(eof_tap, 'latency');
         end
-    catch
-        if strcmp(get_param(sys, targetname), 'on') == 1
-            draw_block = true;
-        end
+        reset_latency = ['(', tap_latency, ') + 1'];
     end
+    % Remove the edge detector saved by older masks before wiring the enable.
+    delete_block_lines_s([sys, '/', ed_name]);
+    delete_block_s([sys, '/', ed_name]);
+    delete_block_lines_s([sys, '/', and_name]);
     if draw_block
+        use_ready = ~isempty(sourceready);
         reuse_block(sys, delay_name, 'xbsIndex_r4/Delay', ...
-            'reg_retiming', 'on', 'latency', '1', ...
+            'reg_retiming', 'on', 'latency', reset_latency, ...
             'Position', [xpos ypos xpos+20 ypos+25]);
         reuse_block(sys, targetname, 'xps_library/Memory/software_register', ...
             'io_dir', 'To Processor', 'arith_types', '0', ...
             'io_delay', '1', 'bitwidths', debug_ctr_width, ...
             'sim_port', 'no', 'Position', [xpos+350 ypos xpos+400 ypos+20]);
         reuse_block(sys, and_name, 'xbsIndex_r4/Logical', ...
-            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', '2', ...
+            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', num2str(2 + use_ready), ...
             'latency', '1', 'Position', [xpos+50 ypos xpos+100 ypos+45]);
-        reuse_block(sys, ed_name, 'casper_library_misc/edge_detect', ...
-            'edge', 'Rising', 'polarity', 'Active High', ...
-            'Position', [xpos+150 ypos xpos+200 ypos+20]);
         reuse_block(sys, ctr_name, 'xbsIndex_r4/Counter', ...
             'arith_type', 'Unsigned', 'n_bits', debug_ctr_width, 'explicit_period', 'Explicit', ...
             'period', '1', 'use_behavioral_HDL', 'on', 'rst', 'on', 'en', 'on', ...
             'Position', [xpos+250 ypos xpos+300 ypos+45]);
-        add_line_s(sys, [sourceeof, '/1'], [and_name, '/1']);
-        add_line_s(sys, [sourcevalid, '/1'], [and_name, '/2']);
-        add_line_s(sys, [and_name, '/1'], [ed_name, '/1']);
+        add_line(sys, [sourceeof, '/1'], [and_name, '/1']);
+        add_line(sys, [sourcevalid, '/1'], [and_name, '/2']);
+        if use_ready
+            add_line(sys, [sourceready, '/1'], [and_name, '/3']);
+        end
         add_line_s(sys, 'debug_rst/1', [delay_name, '/1']);
         add_line_s(sys, [delay_name, '/1'], [ctr_name, '/1']);
-        add_line_s(sys, [ed_name, '/1'], [ctr_name, '/2']);
+        add_line(sys, [and_name, '/1'], [ctr_name, '/2']);
         add_line_s(sys, [ctr_name, '/1'], [targetname, '/1']);
     else
-        delete_block_lines_s([sys, '/', and_name]);
-        delete_block_lines_s([sys, '/', ed_name]);
         delete_block_lines_s([sys, '/', targetname]);
         delete_block_lines_s([sys, '/', ctr_name]);
         delete_block_lines_s([sys, '/', delay_name]);
         delete_block_s([sys, '/', delay_name]);
         delete_block_s([sys, '/', and_name]);
-        delete_block_s([sys, '/', ed_name]);
         delete_block_s([sys, '/', targetname]);
         delete_block_s([sys, '/', ctr_name]);
     end
@@ -306,7 +317,9 @@ end
 
 % tx counter
 starty = 850;
-draw_rxcounter(cursys, 400, starty, 'txctr', 'tx_end_of_frame', 'tx_valid');
+% The raw tx_overflow gateway carries the TX FIFO's active-high TREADY.
+draw_packet_counter(cursys, 400, starty, 'txctr', 'tx_end_of_frame', 'tx_valid', ...
+    clear_name([cursys, '_tx_overflow']));
 
 % tx error counter
 starty = starty + 50;
@@ -328,8 +341,7 @@ draw_counter(cursys, 400, starty, 'txvldctr', 'tx_valid')
 
 % rx counter
 starty = 130;
-% draw_rxcounter(cursys, 1400, starty, 'rxctr', clear_name([cursys, '_rx_end_of_frame']), valid_source)
-draw_rxcounter(cursys, 1400, starty, 'rxctr', clear_name([pipe_no_pipe, '_rx_end_of_frame']), valid_source)
+draw_packet_counter(cursys, 1400, starty, 'rxctr', clear_name([pipe_no_pipe, '_rx_end_of_frame']), valid_source, '');
 
 % rx error counter
 starty = starty + 50;
@@ -356,10 +368,10 @@ starty = starty + 50;
 draw_counter(cursys, 1400, starty, 'rxeofctr', clear_name([pipe_no_pipe, '_rx_end_of_frame']));
 
 % rx snapshot
-forty_gbe_mask_draw_rxsnap(cursys, pipe_no_pipe);
+forty_gbe_mask_draw_rxsnap(cursys, pipe_no_pipe, 512, valid_source);
 
 % tx snapshot
-forty_gbe_mask_draw_txsnap(cursys, pipe_no_pipe);
+forty_gbe_mask_draw_txsnap(cursys, pipe_no_pipe, 512);
 
 % remove unconnected blocks
 clean_blocks(cursys);

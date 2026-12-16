@@ -20,7 +20,7 @@
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function forty_gbe_mask_draw_txsnap(cursys, pipe_no_pipe)
+function forty_gbe_mask_draw_txsnap(cursys, pipe_no_pipe, payload_width)
 
     function add_line_s(sys, srcprt, dstprt)
         try
@@ -46,6 +46,20 @@ function forty_gbe_mask_draw_txsnap(cursys, pipe_no_pipe)
         end
     end
 
+if nargin < 3
+    payload_width = 256;
+end
+% Bus Expand starts at the MSB. On 512-bit beats the existing banks
+% retain bits [511:384] and [383:256]; the new banks hold [255:128] and [127:0].
+bank_names = {'txs1', 'txs2', 'txs3', 'txs4'};
+bank_fields = {'[data_msw]', '[data_lsw]', '[data_255_128]', '[data_127_0]'};
+bank_ypos = [1582 1867 2152 2437];
+num_payload_banks = payload_width / 128;
+connect_bank = @add_line_s;
+if payload_width == 512
+    connect_bank = @add_line;
+end
+
 % tx snapshot
 snaplen = get_param(cursys, 'txsnaplen');
 if strcmp(snaplen, '0 - no snap') == 0
@@ -70,38 +84,32 @@ if strcmp(snaplen, '0 - no snap') == 0
     reuse_block(cursys, 'txs_exp', ...
         'casper_library_flow_control/bus_expand', ...
         'mode', 'divisions of equal size', ...
-        'outputNum', '2', 'outputWidth', '128', 'outputBinaryPt', '0', ...
+        'outputNum', num2str(num_payload_banks), 'outputWidth', '128', 'outputBinaryPt', '0', ...
         'outputArithmeticType', '0', 'show_format', 'off', ...
         'outputToWorkspace', 'off', 'outputToModelAsWell', 'off', ...
         'Position', [330 1600 380 1675]);
-    reuse_block(cursys, 'txs1', ...
-        'casper_library_scopes/bitfield_snapshot', ...
-        'Position', [500 1582 600 1808], ...
-        'io_names', '[data_msw]', 'io_widths', '[128]', ...
-        'io_bps', '[0]', 'io_types', '[0]', 'snap_storage', 'bram', ...
-        'snap_dram_dimm', '2', 'snap_dram_clock', '250', ...
-        'snap_nsamples', num2str(log2(str2double(snaplen))), ...
-        'snap_data_width', '128', 'snap_offset', 'off', ...
-        'snap_circap', 'off', 'snap_value', 'off', ...
-        'snap_use_dsp48', 'on', 'snap_delay', '2', ...
-        'extra_names', '[notused]', 'extra_widths', '[32]', ...
-        'extra_bps', '[0]', 'extra_types', '[0]');
-    try set_param([cursys, '/txs1'], 'snap_ext_arm', 'on'); catch, end
-    try set_param([cursys, '/txs1'], 'snap_ext_circ', 'off'); catch, end
-    reuse_block(cursys, 'txs2', ...
-        'casper_library_scopes/bitfield_snapshot', ...
-        'Position', [500 1867 600 2093], ...
-        'io_names', '[data_lsw]', 'io_widths', '[128]', ...
-        'io_bps', '[0]', 'io_types', '[0]', 'snap_storage', 'bram', ...
-        'snap_dram_dimm', '2', 'snap_dram_clock', '250', ...
-        'snap_nsamples', num2str(log2(str2double(snaplen))), ...
-        'snap_data_width', '128', 'snap_offset', 'off', ...
-        'snap_circap', 'off', 'snap_value', 'off', ...
-        'snap_use_dsp48', 'on', 'snap_delay', '2', ...
-        'extra_names', '[notused]', 'extra_widths', '[32]', ...
-        'extra_bps', '[0]', 'extra_types', '[0]');
-    try set_param([cursys, '/txs2'], 'snap_ext_arm', 'on'); catch, end
-    try set_param([cursys, '/txs2'], 'snap_ext_circ', 'off'); catch, end
+    for ctr = 1:numel(bank_names)
+        bank = bank_names{ctr};
+        delete_block_lines_s([cursys, '/', bank]);
+        if ctr > num_payload_banks
+            delete_block_s([cursys, '/', bank]);
+            continue
+        end
+        ypos = bank_ypos(ctr);
+        reuse_block(cursys, bank, 'casper_library_scopes/bitfield_snapshot', ...
+            'Position', [500, ypos, 600, ypos+226], ...
+            'io_names', bank_fields{ctr}, 'io_widths', '[128]', ...
+            'io_bps', '[0]', 'io_types', '[0]', 'snap_storage', 'bram', ...
+            'snap_dram_dimm', '2', 'snap_dram_clock', '250', ...
+            'snap_nsamples', num2str(log2(str2double(snaplen))), ...
+            'snap_data_width', '128', 'snap_offset', 'off', ...
+            'snap_circap', 'off', 'snap_value', 'off', ...
+            'snap_use_dsp48', 'on', 'snap_delay', '2', ...
+            'extra_names', '[notused]', 'extra_widths', '[32]', ...
+            'extra_bps', '[0]', 'extra_types', '[0]');
+        try set_param([cursys, '/', bank], 'snap_ext_arm', 'on'); catch, end
+        try set_param([cursys, '/', bank], 'snap_ext_circ', 'off'); catch, end
+    end
     ypos = 1300;
     for ctr = 1 : 8
         delay_name = ['txs_', num2str(ctr),'_del'];
@@ -130,29 +138,27 @@ if strcmp(snaplen, '0 - no snap') == 0
     add_line_s(cursys, 'tx_end_of_frame/1',  'txsnap_and/2');
     add_line_s(cursys, 'txsnap_and/1',                                          'txs0/9');
         
-    add_line_s(cursys, 'txs_exp/1',             'txs1/1');
-    add_line_s(cursys, 'txs_8_del/1',           'txs1/2');
-    add_line_s(cursys, 'txsnap_and/1',          'txs1/3');
-    add_line_s(cursys, 'txs0/1',                'txs1/4');
-    
-    add_line_s(cursys, 'txs_exp/2',             'txs2/1');
-    add_line_s(cursys, 'txs_8_del/1',           'txs2/2');
-    add_line_s(cursys, 'txsnap_and/1',          'txs2/3');
-    add_line_s(cursys, 'txs0/1',                'txs2/4');
-    
+    for ctr = 1:num_payload_banks
+        bank = bank_names{ctr};
+        connect_bank(cursys, ['txs_exp/', num2str(ctr)], [bank, '/1']);
+        connect_bank(cursys, 'txs_8_del/1', [bank, '/2']);
+        connect_bank(cursys, 'txsnap_and/1', [bank, '/3']);
+        connect_bank(cursys, 'txs0/1', [bank, '/4']);
+    end
+
 else
     for ctr = 1 : 9
         delete_block_lines_s([cursys, '/txs_', num2str(ctr), '_del']);
     end
+    for ctr = 1:numel(bank_names)
+        delete_block_lines_s([cursys, '/', bank_names{ctr}]);
+        delete_block_s([cursys, '/', bank_names{ctr}]);
+    end
     delete_block_lines_s([cursys, '/txs_exp_del']);
     delete_block_lines_s([cursys, '/txs0']);
-    delete_block_lines_s([cursys, '/txs1']);
-    delete_block_lines_s([cursys, '/txs2']);
     delete_block_lines_s([cursys, '/txs_exp']);
     delete_block_lines_s([cursys, '/txsnap_and']);
     delete_block_s([cursys, '/txs0']);
-    delete_block_s([cursys, '/txs1']);
-    delete_block_s([cursys, '/txs2']);
     delete_block_s([cursys, '/txs_exp']);
     delete_block_s([cursys, '/txsnap_and']);
 end

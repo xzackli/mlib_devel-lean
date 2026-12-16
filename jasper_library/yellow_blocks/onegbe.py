@@ -132,7 +132,7 @@ class onegbe_vcu128(onegbe):
             self.add_source('onegbe/virtexuplushbm/*.coe')
     
             self.provides = ['ethernet']
-            if (not self.dis_cpu_tx) and (not self.dis_cpu_tx):
+            if (not self.dis_cpu_tx) and (not self.dis_cpu_rx):
                 self.provides += ['cpu_ethernet']
         
             self.refclk_freq = 625.0
@@ -345,7 +345,7 @@ class onegbe_vcu118(onegbe):
         self.add_source('onegbe/virtexuplus/*.coe')
 
         self.provides = ['ethernet']
-        if (not self.dis_cpu_tx) and (not self.dis_cpu_tx):
+        if (not self.dis_cpu_tx) and (not self.dis_cpu_rx):
             self.provides += ['cpu_ethernet']
 
         self.refclk_freq = 625.0
@@ -548,7 +548,7 @@ class onegbe_snap(onegbe):
         self.add_source('onegbe/virtex7/*.coe')
 
         self.provides = ['ethernet']
-        if (not self.dis_cpu_tx) and (not self.dis_cpu_tx):
+        if (not self.dis_cpu_tx) and (not self.dis_cpu_rx):
             self.provides += ['cpu_ethernet']
 
         if self.platform.name in ['snap2']:

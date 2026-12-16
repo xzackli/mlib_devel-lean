@@ -64,9 +64,9 @@ if ~isempty(index)
 end
 
 % rename gateways
-gwi_name = 'Gateway In Block';
+gwi_name = '^(Xilinx )?Gateway In Block$';
 gateway_ins = find_system(cursys, 'searchdepth', 1, 'FollowLinks', ...
-    'on', 'lookundermasks', 'all', 'masktype', gwi_name);
+    'on', 'lookundermasks', 'all', 'RegExp', 'on', 'masktype', gwi_name);
 for ctr = 1 : length(gateway_ins)
     gw = gateway_ins{ctr};
     if regexp(get_param(gw, 'Name'), '_tx_afull$')
@@ -104,10 +104,10 @@ for ctr = 1 : length(gateway_ins)
             get_param(gw, 'Name')]);
     end
 end
-gwo_name = 'Gateway Out Block';
+gwo_name = '^(Xilinx )?Gateway Out Block$';
 gateway_outs = find_system(cursys, 'searchdepth', 1, ...
     'FollowLinks', 'on', 'lookundermasks', 'all', ...
-    'masktype', gwo_name);
+    'RegExp', 'on', 'masktype', gwo_name);
 for ctr = 1 : length(gateway_outs)
     gw = gateway_outs{ctr};
     if regexp(get_param(gw, 'Name'), '_rst$')
@@ -263,11 +263,12 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
     end
 end
 
-function draw_rxcounter(sys, xpos, ypos, targetname, sourceeof, sourcevalid, description)
+function draw_rxcounter(sys, xpos, ypos, targetname, sourceeof, sourcevalid, description, use_ack)
     ctr_name = [targetname, '_ctr'];
     and_name = [targetname, '_and'];
     ed_name = [targetname, '_ed'];
     delay_name = [targetname, '_del'];
+    ack_delay_name = [targetname, '_ack_del'];
     draw_block = false;
     try
         if ((strcmp(get_param(sys, targetname), 'on') == 1) || ...
@@ -280,9 +281,30 @@ function draw_rxcounter(sys, xpos, ypos, targetname, sourceeof, sourcevalid, des
             draw_block = true;
         end
     end
+    ack_latency = '0';
+    if draw_block && use_ack && strcmp(pipe_no_pipe, 'pipeline')
+        % The same EOF tap uses different mask parameter names in saved libraries.
+        eof_tap = [sys, '/', sourceeof];
+        if any(strcmp(get_param(eof_tap, 'MaskNames'), 'csp_latency'))
+            ack_latency = get_param(eof_tap, 'csp_latency');
+        else
+            ack_latency = get_param(eof_tap, 'latency');
+        end
+    end
+    % Resolve the tap latency before changing the saved counter.
+    delete_block_lines_s([sys, '/', ed_name]);
+    delete_block_s([sys, '/', ed_name]);
     if draw_block
+        reset_latency = '1';
+        if use_ack
+            % Match the latency of the FIFO output taps before gating the beat.
+            reset_latency = ['(', ack_latency, ') + 1'];
+            reuse_block(sys, ack_delay_name, 'xbsIndex_r4/Delay', ...
+                'reg_retiming', 'on', 'latency', ack_latency, ...
+                'Position', [xpos ypos+35 xpos+20 ypos+60]);
+        end
         reuse_block(sys, delay_name, 'xbsIndex_r4/Delay', ...
-            'reg_retiming', 'on', 'latency', '1', ...
+            'reg_retiming', 'on', 'latency', reset_latency, ...
             'Position', [xpos ypos xpos+20 ypos+25]);
         reuse_block(sys, targetname, 'xps_library/Memory/software_register', ...
             'io_dir', 'To Processor', 'arith_types', '0', ...
@@ -290,31 +312,42 @@ function draw_rxcounter(sys, xpos, ypos, targetname, sourceeof, sourcevalid, des
             'sim_port', 'no', 'Position', [xpos+350 ypos xpos+400 ypos+20], ...
             'desc_str', description);
         reuse_block(sys, and_name, 'xbsIndex_r4/Logical', ...
-            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', '2', ...
+            'arith_type', 'Unsigned', 'logical_function', 'AND', 'inputs', num2str(2 + use_ack), ...
             'latency', '1', 'Position', [xpos+50 ypos xpos+100 ypos+45]);
-        reuse_block(sys, ed_name, 'casper_library_misc/edge_detect', ...
-            'edge', 'Rising', 'polarity', 'Active High', ...
-            'Position', [xpos+150 ypos xpos+200 ypos+20]);
         reuse_block(sys, ctr_name, 'xbsIndex_r4/Counter', ...
             'arith_type', 'Unsigned', 'n_bits', debug_ctr_width, 'explicit_period', 'Explicit', ...
             'period', '1', 'use_behavioral_HDL', 'on', 'rst', 'on', 'en', 'on', ...
             'Position', [xpos+250 ypos xpos+300 ypos+45]);
         add_line_s(sys, [sourceeof, '/1'], [and_name, '/1']);
         add_line_s(sys, [sourcevalid, '/1'], [and_name, '/2']);
-        add_line_s(sys, [and_name, '/1'], [ed_name, '/1']);
+        if use_ack
+            ack_ports = get_param([sys, '/', ack_delay_name], 'PortHandles');
+            if get_param(ack_ports.Inport(1), 'Line') == -1
+                gateway = get_param([sys, '/', clear_name([sys, '_rx_ack'])], 'PortHandles');
+                ack_line = get_param(gateway.Inport(1), 'Line');
+                add_line(sys, get_param(ack_line, 'SrcPortHandle'), ack_ports.Inport(1));
+            end
+            and_ports = get_param([sys, '/', and_name], 'PortHandles');
+            if get_param(and_ports.Inport(3), 'Line') == -1
+                add_line(sys, ack_ports.Outport(1), and_ports.Inport(3));
+            end
+        end
         add_line_s(sys, 'debug_rst/1', [delay_name, '/1']);
         add_line_s(sys, [delay_name, '/1'], [ctr_name, '/1']);
-        add_line_s(sys, [ed_name, '/1'], [ctr_name, '/2']);
+        ph = get_param([sys, '/', ctr_name], 'PortHandles');
+        if get_param(ph.Inport(2), 'Line') == -1
+            add_line(sys, [and_name, '/1'], [ctr_name, '/2']);
+        end
         add_line_s(sys, [ctr_name, '/1'], [targetname, '/1']);
     else
         delete_block_lines_s([sys, '/', and_name]);
-        delete_block_lines_s([sys, '/', ed_name]);
         delete_block_lines_s([sys, '/', targetname]);
         delete_block_lines_s([sys, '/', ctr_name]);
         delete_block_lines_s([sys, '/', delay_name]);
+        delete_block_lines_s([sys, '/', ack_delay_name]);
         delete_block_s([sys, '/', delay_name]);
+        delete_block_s([sys, '/', ack_delay_name]);
         delete_block_s([sys, '/', and_name]);
-        delete_block_s([sys, '/', ed_name]);
         delete_block_s([sys, '/', targetname]);
         delete_block_s([sys, '/', ctr_name]);
     end
@@ -323,7 +356,7 @@ end
 % tx counter
 starty = 850;
 draw_rxcounter(cursys, 400, starty, 'txctr', 'tx_end_of_frame', 'tx_valid', ...
-  'Counter which increments each time a valid end-of-frame is seen on a packet to be transmitted');
+  'Counter which increments each time a valid end-of-frame is seen on a packet to be transmitted', false);
 
 % tx error counter
 starty = starty + 50;
@@ -349,9 +382,8 @@ draw_counter(cursys, 400, starty, 'txvldctr', 'tx_valid', ...
 
 % rx counter
 starty = 130;
-% draw_rxcounter(cursys, 1400, starty, 'rxctr', clear_name([cursys, '_rx_end_of_frame']), valid_source)
 draw_rxcounter(cursys, 1400, starty, 'rxctr', clear_name([pipe_no_pipe, '_rx_end_of_frame']), valid_source, ...
-  'Counter which increments on every valid packet end-of-frame signal')
+  'Counter which increments on every accepted packet end-of-frame signal', true);
 
 % rx error counter
 starty = starty + 50;
