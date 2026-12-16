@@ -45,13 +45,17 @@ defaults = {'n_polys', 1, 'degree', 3, 'mult_latency', 2, ...
   'bits_out', 18, 'bin_pt_out', 17, 'conv_latency', 2, ...
   'quantization', 'Truncate', 'overflow', 'Wrap', ...
   'bits_in', 8, 'bin_pt_in', 0};
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+degree = get_var('degree', 'defaults', defaults, varargin{:});
+validateattributes(degree, {'numeric'}, {'scalar', 'real', 'finite', 'nonnegative', 'integer'}, mfilename, 'degree');
+
+% Invalidate saved drawings when the generated graph changes.
+state_args = {'defaults', defaults, 'polynomial_init_revision', 1, varargin{:}};
+if same_state(blk, state_args{:}), return, end
 clog('polynomial_init: post same_state', 'trace');
 munge_block(blk, varargin{:});
 delete_lines(blk);
 
 n_polys = get_var('n_polys', 'defaults', defaults, varargin{:});
-degree = get_var('degree', 'defaults', defaults, varargin{:});
 mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
 bits_out = get_var('bits_out', 'defaults', defaults, varargin{:});
 bin_pt_out = get_var('bin_pt_out', 'defaults', defaults, varargin{:});
@@ -96,7 +100,16 @@ if n_polys > 0, %don't bother if number of polynomials less than 1
   prev_del_blk = 'convx';
   for n = 2:degree,
 
-    %delay block
+    %mult block
+    cur_mult_blk = ['x^',num2str(n)];
+    reuse_block(blk, cur_mult_blk, 'xbsIndex_r4/Mult', 'latency', 'mult_latency', ...
+      'precision', 'Full', 'use_behavioral_HDL', 'on', ...
+      'Position', [n*xinc-15 3*yinc-15 n*xinc+15 3*yinc+15]);
+    add_line(blk, [prev_del_blk,'/1'],[cur_mult_blk,'/1']);
+    add_line(blk, [prev_mult_blk,'/1'],[cur_mult_blk,'/2']);
+    prev_mult_blk = cur_mult_blk;
+
+    % Advance the x tap by one multiplier latency for the next power.
     if n < degree,
       cur_del_blk = ['x_d',num2str(n-2)];
       latency = 'mult_latency';
@@ -106,15 +119,6 @@ if n_polys > 0, %don't bother if number of polynomials less than 1
       add_line(blk, [prev_del_blk,'/1'], [cur_del_blk,'/1']);
       prev_del_blk = cur_del_blk;
     end
-
-    %mult block
-    cur_mult_blk = ['x^',num2str(n)];
-    reuse_block(blk, cur_mult_blk, 'xbsIndex_r4/Mult', 'latency', 'mult_latency', ...
-      'precision', 'Full', 'use_behavioral_HDL', 'on', ...
-      'Position', [n*xinc-15 3*yinc-15 n*xinc+15 3*yinc+15]);
-    add_line(blk, [prev_del_blk,'/1'],[cur_mult_blk,'/1']);
-    add_line(blk, [prev_mult_blk,'/1'],[cur_mult_blk,'/2']);
-    prev_mult_blk = cur_mult_blk;
   
   end
 end
@@ -133,6 +137,14 @@ end
 reuse_block(blk, 'x_out', 'built-in/outport', 'Port', '2', ...
   'Position', [((degree+3+1)*xinc)-10 2*yinc-8 ((degree+3+1)*xinc)+10 2*yinc+8]);
 add_line(blk, [prev_del_blk,'/1'], 'x_out/1');
+
+% Translate the mask popup aliases to the vendor Convert options.
+if strcmp(quantization, 'Round  (unbiased: even values)')
+  quantization = 'Round  (unbiased: Even Values)';
+end
+if strcmp(overflow, 'Error')
+  overflow = 'Flag as error';
+end
 
 %set up polynomial mult chain for each input
 yoff=5;
@@ -212,6 +224,6 @@ end
 % When finished drawing blocks and lines, remove all unused blocks.
 clean_blocks(blk);
 
-save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
+save_state(blk, state_args{:});  % Save and back-populate mask parameter values
 
 clog('exiting polynomial_init', 'trace');
