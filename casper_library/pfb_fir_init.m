@@ -56,21 +56,21 @@ defaults = {'PFBSize', 5, 'TotalTaps', 2, ...
     'bram_latency', 2, ...
     'quantization', 'Round  (unbiased: +/- Inf)', ...
     'fwidth', 1, 'mult_spec', [2 2], ...
-    'coeffs_share', 'off', 'coeffs_fold', 'off'};
+    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 2};
 
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 clog('pfb_fir_init post same_state','trace');
 check_mask_type(blk, 'pfb_fir');
 munge_block(blk, varargin{:});
 
-PFBSize = get_var('PFBSize', 'defaults', defaults, varargin{:});
-TotalTaps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+PFBSize = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
+TotalTaps = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
 WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
-n_inputs = get_var('n_inputs', 'defaults', defaults, varargin{:});
+n_inputs = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
 MakeBiplex = get_var('MakeBiplex', 'defaults', defaults, varargin{:});
-BitWidthIn = get_var('BitWidthIn', 'defaults', defaults, varargin{:});
+BitWidthIn = double(get_var('BitWidthIn', 'defaults', defaults, varargin{:}));
 BitWidthOut = get_var('BitWidthOut', 'defaults', defaults, varargin{:});
-CoeffBitWidth = get_var('CoeffBitWidth', 'defaults', defaults, varargin{:});
+CoeffBitWidth = double(get_var('CoeffBitWidth', 'defaults', defaults, varargin{:}));
 CoeffDistMem = get_var('CoeffDistMem', 'defaults', defaults, varargin{:});
 add_latency = get_var('add_latency', 'defaults', defaults, varargin{:});
 mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
@@ -80,6 +80,13 @@ quantization = get_var('quantization', 'defaults', defaults, varargin{:});
 fwidth = get_var('fwidth', 'defaults', defaults, varargin{:});
 mult_spec = get_var('mult_spec', 'defaults', defaults, varargin{:});
 coeffs_share = get_var('coeffs_share', 'defaults', defaults, varargin{:});
+
+% Apply all delay dimensions together, including when reusing a first tap.
+% These edits also take precedence over the typed parent arguments during propagation.
+first_tap_dims = {'PFBSize', tostring(PFBSize), 'n_inputs', tostring(n_inputs)};
+% Tap masks use these dimensions to index packed products relative to the MSB.
+tap_args = {'TotalTaps', TotalTaps, 'BitWidthIn', BitWidthIn, ...
+            'CoeffBitWidth', CoeffBitWidth, 'defaults', defaults, varargin{:}};
 
 % check the multiplier specifications first off
 tap_multipliers = multiplier_specification(mult_spec, TotalTaps, blk);
@@ -180,10 +187,10 @@ for p=1:pols,
             % first tap
             if t==1,
                 blk_name = [in_name,'_first_tap'];
-                reuse_block(blk, blk_name, 'casper_library_pfbs/first_tap', ...
+                reuse_block(blk, blk_name, 'casper_library_pfbs/first_tap', first_tap_dims{:}, ...
                     'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded,...
                     'Position', [150*(t+1) 50*portnum 150*(t+1)+100 50*portnum+30]);
-                propagate_vars([blk,'/',blk_name],'defaults', defaults, varargin{:});
+                propagate_vars([blk,'/',blk_name], first_tap_dims{:}, tap_args{:});
                 if (p == 2) && (share_coefficients == true)
                     src_block = [strrep(in_name,'pol2','pol1'),'_coeffs'];
                     data_source = [in_name,'_delay/1'];
@@ -200,7 +207,7 @@ for p=1:pols,
                 reuse_block(blk, blk_name, 'casper_library_pfbs/last_tap', ...
                     'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded,...
                     'Position', [150*(t+1) 50*portnum 150*(t+1)+100 50*portnum+30]);
-                propagate_vars([blk,'/',blk_name],'defaults', defaults, varargin{:});
+                propagate_vars([blk,'/',blk_name], tap_args{:});
                 % Update innards of the adder trees using our knowledge of
                 % maximum bit growth.  This uses knowledge of the
                 % implementation of the "last_tap" block.  This defeats the

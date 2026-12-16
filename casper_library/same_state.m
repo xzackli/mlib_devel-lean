@@ -85,10 +85,32 @@ for j = 1:length(varargin)/2
   end % if empty
 end % name/value pair loop
 
-% Determine whether the state has changed
+% Older cache versions miss once so generated blocks and connections are rebuilt.
 try
-    state = getfield(get_param(blk, 'UserData'), 'state');
-    match = ~isempty(state) && (state == hashcell(varargin));
+    userdata = get_param(blk, 'UserData');
+    match = isfield(userdata, 'state_snapshot_version') ...
+        && isequal(userdata.state_snapshot_version, 3) ...
+        && ~isempty(userdata.state) && (userdata.state == hashcell(varargin)) ...
+        && same_values(userdata.state_snapshot, varargin);
 catch
     match = 0;
+end
+end
+
+function match = same_values(a, b)
+% isequaln can consider equal-valued numeric types equivalent.
+match = strcmp(class(a), class(b)) && isequal(size(a), size(b));
+if ~match
+    return;
+end
+if iscell(a)
+    for k = 1:numel(a)
+        if ~same_values(a{k}, b{k})
+            match = false;
+            return;
+        end
+    end
+else
+    match = isequaln(a, b);
+end
 end

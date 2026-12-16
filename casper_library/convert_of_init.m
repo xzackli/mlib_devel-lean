@@ -83,6 +83,12 @@ if bit_width_i == 0 | bit_width_o == 0,
   return;
 end
 
+% Use double arithmetic for format differences and signed MSB-relative offsets.
+bit_width_i = double(bit_width_i);
+binary_point_i = double(binary_point_i);
+bit_width_o = double(bit_width_o);
+binary_point_o = double(binary_point_o);
+
 %input and output ports
 reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', 'Position', [50 108 80 122]);
 reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', 'Position', [415 108 445 122]);

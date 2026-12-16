@@ -42,6 +42,9 @@ struct.parameters = [];
 % Only save the state if blk is NOT a library block
 if ~is_library_block(blk)
   struct.state = hashcell(varargin);
+  % Keep the ordered, evaluated values as well as the legacy hash.
+  struct.state_snapshot_version = 3;
+  struct.state_snapshot = varargin;
 end
 
 % Construct struct of parameter values

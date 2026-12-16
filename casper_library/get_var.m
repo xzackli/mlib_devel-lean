@@ -30,13 +30,15 @@ function value = get_var(varname, varargin)
 % varname = the variable name to retrieve (as a string).
 % varargin = {'varname', value, ...} pairs
 
-i = find(strcmp(varname,varargin));
-if i >= 1
-    value = varargin{i+1};
+% Only names participate in lookup. The first matching key wins.
+names = varargin(1:2:end);
+i = find(strcmp(varname,names), 1);
+if ~isempty(i)
+    value = varargin{2*i};
 else
-    i = find(strcmp('defaults',varargin));
-    if i >= 1
-        value = get_var(varname,varargin{i+1}{:});
+    i = find(strcmp('defaults',names), 1);
+    if ~isempty(i)
+        value = get_var(varname,varargin{2*i}{:});
     else
         value = nan;
     end

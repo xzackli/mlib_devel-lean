@@ -52,7 +52,7 @@ if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 clog('adder_tree_init: post same_state', 'trace');
 munge_block(blk, varargin{:});
 
-  n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
+  n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
   latency           = get_var('csp_latency', 'defaults', defaults, varargin{:});
   first_stage_hdl   = get_var('first_stage_hdl', 'defaults', defaults, varargin{:});
   adder_imp         = get_var('adder_imp', 'defaults', defaults, varargin{:});

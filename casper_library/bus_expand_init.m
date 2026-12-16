@@ -51,7 +51,7 @@ munge_block(blk, varargin{:});
 defaults = {'mode', 'divisions of equal size', 'outputNum', 2, 'outputWidth', 8, ...
   'outputBinaryPt', 7, 'outputArithmeticType', 1, ...
   'outputToWorkspace', 'off', 'variablePrefix', 'out', ...
-  'outputToModelAsWell', 'off'};
+  'outputToModelAsWell', 'off', 'block_version', 1};
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 
 % check the params
@@ -235,7 +235,8 @@ for p = 1 : outputNum,
         end
         portnum = portnum + 1;
     end % /discard
-    acc_bits = acc_bits + width;
+    % Keep MSB-relative offsets signed even when the mask width is unsigned.
+    acc_bits = acc_bits + double(width);
 end
 
 % remove unconnected blocks

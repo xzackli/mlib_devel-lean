@@ -115,10 +115,9 @@ function biplex_core_init(blk, varargin)
   shift_schedule    = get_var('shift_schedule', 'defaults', defaults, varargin{:});
   dsp48_adders      = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 
-  delete_lines(blk);
-
   %default case for library, clean block
   if FFTSize == 0 | n_inputs == 0,
+    delete_lines(blk);
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
     save_state(blk, 'defaults', defaults, varargin{:});
@@ -131,14 +130,16 @@ function biplex_core_init(blk, varargin)
       error('biplex_core_init.m: Biplex FFT must have length of at least (2^)2.');
   end
 
+  % Validate retained selectors before deleting the existing connections.
+  stage_mult_spec = multiplier_specification(mult_spec, FFTSize, blk);
+
   % bin_pt_in == -1 is a special case for backwards compatibility
   if bin_pt_in == -1
     bin_pt_in = input_bit_width - 1;
     set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
   end
 
-  % check the per-stage multiplier specification
-  stage_mult_spec = multiplier_specification(mult_spec, FFTSize, blk);
+  delete_lines(blk);
 
   reuse_block(blk, 'sync', 'built-in/inport', 'Port', '1', 'Position', [15 108 45 122]);
   reuse_block(blk, 'shift', 'built-in/inport', 'Port', '2', 'Position', [15 213 45 227]);

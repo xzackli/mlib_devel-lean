@@ -61,18 +61,18 @@ defaults = {'PFBSize', 5, 'TotalTaps', 2, ...
     'fwidth', 1, 'mult_spec', [2 2], ...
     'adder_folding', 'on', 'adder_imp', 'Fabric', ...
     'n_pol_blocks', 1, ...
-    'coeffs_share', 'off', 'coeffs_fold', 'off'};
+    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 1};
 
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 clog('pfb_fir_real_init post same_state','trace');
 check_mask_type(blk, 'pfb_fir_real');
 munge_block(blk, varargin{:});
 
-PFBSize = get_var('PFBSize', 'defaults', defaults, varargin{:});
+PFBSize = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
 TotalTaps = get_var('TotalTaps', 'defaults', defaults, varargin{:});
 WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
-n_inputs = get_var('n_inputs', 'defaults', defaults, varargin{:});
-n_pol_blocks = get_var('n_pol_blocks', 'defaults', defaults, varargin{:});
+n_inputs = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+n_pol_blocks = double(get_var('n_pol_blocks', 'defaults', defaults, varargin{:}));
 MakeBiplex = get_var('MakeBiplex', 'defaults', defaults, varargin{:});
 BitWidthIn = get_var('BitWidthIn', 'defaults', defaults, varargin{:});
 BitWidthOut = get_var('BitWidthOut', 'defaults', defaults, varargin{:});
@@ -89,6 +89,11 @@ mult_spec = get_var('mult_spec', 'defaults', defaults, varargin{:});
 adder_folding = get_var('adder_folding', 'defaults', defaults, varargin{:});
 adder_imp = get_var('adder_imp', 'defaults', defaults, varargin{:});
 coeffs_share = get_var('coeffs_share', 'defaults', defaults, varargin{:});
+
+% Apply all delay dimensions together, including when reusing a first tap.
+% These edits also take precedence over the typed parent arguments during propagation.
+legacy_tap_dims = {'PFBSize', tostring(PFBSize), 'n_inputs', tostring(n_inputs)};
+first_tap_dims = [legacy_tap_dims, {'n_pol_blocks', tostring(n_pol_blocks)}];
 
 % check the multiplier specifications first off
 tap_multipliers = multiplier_specification(mult_spec, TotalTaps, blk);
@@ -152,12 +157,12 @@ reuse_block(blk, 'sync_out', 'built-in/outport', ...
 for p=1:pols,
     for n=1:2^n_inputs,
         portnum = portnum + 1; % Skip one to allow sync & sync_out to be 1
-        in_name = ['pol',tostring(p),'_in',tostring(n)];
-        out_name = ['pol',tostring(p),'_out',tostring(n)];
+        in_name = sprintf('pol%d_in%d', p, n);
+        out_name = sprintf('pol%d_out%d', p, n);
         reuse_block(blk, in_name, 'built-in/inport', ...
-            'Position', [0 50*portnum*TotalTaps 30 50*portnum*TotalTaps+15], 'Port', tostring(portnum));
+            'Position', [0 50*portnum*TotalTaps 30 50*portnum*TotalTaps+15], 'Port', sprintf('%d', portnum));
         reuse_block(blk, out_name, 'built-in/outport', ...
-            'Position', [150*(TotalTaps+5) 50*portnum*TotalTaps 150*(TotalTaps+5)+30 50*portnum*TotalTaps+15], 'Port', tostring(portnum));
+            'Position', [150*(TotalTaps+5) 50*portnum*TotalTaps 150*(TotalTaps+5)+30 50*portnum*TotalTaps+15], 'Port', sprintf('%d', portnum));
     end
 end
 
@@ -166,7 +171,7 @@ portnum = 0;
 for p=1:pols,
     for n=1:2^n_inputs,
         portnum = portnum + 1;
-        in_name = ['pol',num2str(p),'_in',num2str(n)];
+        in_name = sprintf('pol%d_in%d', p, n);
         
         % add the coefficient generators
         if (p == 2) && (share_coefficients == true)
@@ -188,10 +193,22 @@ for p=1:pols,
             % first tap
             if t==1,
                 blk_name = [in_name,'_first_tap'];
-                reuse_block(blk, blk_name, 'casper_library_pfbs/first_tap_real', ...
+                tap_path = [blk, '/', blk_name];
+                tap_dims = first_tap_dims;
+                if getSimulinkBlockHandle(tap_path) ~= -1 && ...
+                        ~isfield(get_param(tap_path, 'DialogParameters'), 'n_pol_blocks') && ...
+                        strcmp(get_param(tap_path, 'MaskType'), 'first_tap_real')
+                    % A saved tap with the older mask delays one polarization.
+                    if n_pol_blocks == 1
+                        tap_dims = legacy_tap_dims;
+                    else
+                        delete_block(tap_path);
+                    end
+                end
+                reuse_block(blk, blk_name, 'casper_library_pfbs/first_tap_real', tap_dims{:}, ...
                     'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded, ...
                     'Position', [150*(t+1) 50*portnum*TotalTaps 150*(t+1)+100 50*portnum*TotalTaps+30]);
-                propagate_vars([blk, '/', blk_name],'defaults', defaults, varargin{:});
+                propagate_vars(tap_path, first_tap_dims{:}, 'defaults', defaults, varargin{:});
                 if (p == 2) && (share_coefficients == true)
                     src_block = [strrep(in_name,'pol2','pol1'),'_coeffs'];
                     data_source = [in_name,'_delay/1'];
@@ -211,7 +228,7 @@ for p=1:pols,
                 propagate_vars([blk, '/', blk_name],'defaults', defaults, varargin{:});
             % intermediary taps
             else
-                blk_name = [in_name,'_tap',tostring(t)];
+                blk_name = sprintf('%s_tap%d', in_name, t);
                 reuse_block(blk, blk_name, 'casper_library_pfbs/tap_real', ...
                    'use_hdl', tap_multipliers(t).use_hdl, 'use_embedded', tap_multipliers(t).use_embedded, ...
                     'bram_latency', tostring(bram_latency), ...
@@ -226,14 +243,15 @@ for p=1:pols,
 
         % add adder tree
         clog(['adder tree, scale and convert blocks for pol ',num2str(p),' input ',num2str(n)],'pfb_fir_real_init_debug');
-        reuse_block(blk, ['adder_', tostring(p), '_' ,tostring(n)], 'casper_library_misc/adder_tree', ...
+        adder_name = sprintf('adder_%d_%d', p, n);
+        reuse_block(blk, adder_name, 'casper_library_misc/adder_tree', ...
             'n_inputs', tostring(TotalTaps), 'csp_latency', tostring(add_latency), ...
             'first_stage_hdl', adder_folding, 'adder_imp', adder_imp, ...
             'Position', [150*(TotalTaps+2) 50*portnum*TotalTaps 150*(TotalTaps+2)+100 50*(portnum+1)*TotalTaps-20]);
 
         % Update adder blocks in the adder tree using our knowledge of maximum
         % bit growth.
-        adders = find_system([blk, '/adder_', tostring(p), '_' ,tostring(n)], ...
+        adders = find_system([blk, '/', adder_name], ...
             'LookUnderMasks','all', 'FollowLinks','on', ...
             'SearchDepth',1, 'RegExp','on', 'Name','^addr');
         for k=1:length(adders)
@@ -252,7 +270,7 @@ for p=1:pols,
         % BitWidthIn, but we want to keep the same number of non-fractional
         % bits, so we must scale by 2^(-bit_growth).
         scale_factor = -bit_growth;
-        reuse_block(blk, ['scale_',tostring(p),'_',tostring(n)], 'xbsIndex_r4/Scale', ...
+        reuse_block(blk, sprintf('scale_%d_%d', p, n), 'xbsIndex_r4/Scale', ...
             'scale_factor', tostring(scale_factor), ...
             'Position', [150*(TotalTaps+3) 50*(portnum+1)*TotalTaps-50 150*(TotalTaps+3)+30 50*(portnum+1)*TotalTaps-25]);
         % Because we have handled bit growth for maximum gain, there can be no
@@ -262,7 +280,7 @@ for p=1:pols,
         if BitWidthOut > adder_bin_pt_out
             quantization = 'Truncate';
         end
-        reuse_block(blk, ['convert_', tostring(p),'_', tostring(n)], 'xbsIndex_r4/Convert', ...
+        reuse_block(blk, sprintf('convert_%d_%d', p, n), 'xbsIndex_r4/Convert', ...
             'arith_type', 'Signed  (2''s comp)', 'n_bits', tostring(BitWidthOut), ...
             'bin_pt', tostring(BitWidthOut-1), 'quantization', quantization, ...
             'overflow', 'Wrap', 'latency', tostring(add_latency), ...
@@ -274,10 +292,10 @@ end
 clog('joining in ports to blocks','pfb_fir_real_init_debug');
 for p=1:pols,
     for n=1:2^n_inputs,
-        out_name = ['pol',tostring(p),'_out',tostring(n)];
-        adder_name = ['adder_',tostring(p),'_',tostring(n)];
-        convert_name = ['convert_',tostring(p), '_',tostring(n)];
-        scale_name = ['scale_',tostring(p), '_',tostring(n)];
+        out_name = sprintf('pol%d_out%d', p, n);
+        adder_name = sprintf('adder_%d_%d', p, n);
+        convert_name = sprintf('convert_%d_%d', p, n);
+        scale_name = sprintf('scale_%d_%d', p, n);
 
         % sync gets a delay before it is output
         if n==1 && p==1,
@@ -298,25 +316,26 @@ end
 clog('joining blocks to outports','pfb_fir_real_init_debug');
 for p=1:pols,
     for n=1:2^n_inputs,
-        adder_name = ['adder_',tostring(p),'_',tostring(n)];
+        adder_name = sprintf('adder_%d_%d', p, n);
         for t=2:TotalTaps,
-            blk_name = ['pol',tostring(p),'_in',tostring(n),'_tap',tostring(t)];
+            blk_name = sprintf('pol%d_in%d_tap%d', p, n, t);
 
             if t == TotalTaps,
-                blk_name = ['pol',tostring(p),'_in',tostring(n),'_last_tap'];
+                blk_name = sprintf('pol%d_in%d_last_tap', p, n);
                 add_line(blk, [blk_name,'/2'], [adder_name,'/1']);
-                add_line(blk, [blk_name,'/1'], [adder_name,'/',tostring(t+1)]);
+                add_line(blk, [blk_name,'/1'], sprintf('%s/%d', adder_name, t+1));
             end
 
             if t==2,
-                prev_blk_name = ['pol',tostring(p),'_in',tostring(n),'_first_tap'];
+                prev_blk_name = sprintf('pol%d_in%d_first_tap', p, n);
             else
-                prev_blk_name = ['pol',tostring(p),'_in',tostring(n),'_tap',tostring(t-1)];
+                prev_blk_name = sprintf('pol%d_in%d_tap%d', p, n, t-1);
             end
 
-            for port=1:3, add_line(blk, [prev_blk_name,'/',tostring(port)], [blk_name,'/',tostring(port)]);
+            for port=1:3,
+                add_line(blk, sprintf('%s/%d', prev_blk_name, port), sprintf('%s/%d', blk_name, port));
             end
-            add_line (blk, [prev_blk_name,'/4'],[adder_name,'/',tostring(t)]);
+            add_line (blk, [prev_blk_name,'/4'],sprintf('%s/%d', adder_name, t));
         end
     end
 end

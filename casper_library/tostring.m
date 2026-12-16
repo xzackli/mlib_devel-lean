@@ -1,6 +1,5 @@
 %Designed to convert things into strings for populating mask text boxes.
-%Works with 1D arrays (lists) and strings or single values.
-% YMMV with multidimensional arrays or matrices.
+% Returns an evaluable expression for numeric arrays and preserves literal text.
 
 
 function string = tostring( something, precision )
@@ -18,14 +17,27 @@ if isa(something, 'char'),
     string = something;
     return;
 end
-if isa(something, 'numeric'), 
-    if length(something)>1,
-        string = ['[',num2str(something,prec),']'];
-        return;
-    else,
-        string = num2str(something,prec);
-        return;
+if isnumeric(something) || islogical(something),
+    original_size = size(something);
+    needs_reshape = ~ismatrix(something) || (isempty(something) && ~isequal(original_size, [0 0]));
+    if needs_reshape,
+        something = reshape(something, 1, []);
     end
+    if isa(something, 'double'),
+        string = mat2str(something, prec);
+    elseif isinteger(something) && any(abs(double(something(:))) >= flintmax),
+        % Split wide integers into words that MATLAB literals represent exactly.
+        high = bitshift(something, -32);
+        low = bitand(something, cast(4294967295, class(something)));
+        string = ['bitor(bitshift(', mat2str(high, 17, 'class'), ',32),', ...
+                  mat2str(low, 17, 'class'), ')'];
+    else,
+        string = mat2str(something, prec, 'class');
+    end
+    if needs_reshape,
+        string = ['reshape(', string, ',', mat2str(original_size), ')'];
+    end
+    return;
 end
 
 disp(['tostring: Data passed (', something, ') not numeric nor string']);

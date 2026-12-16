@@ -42,35 +42,32 @@ function reuse_block(blk, name, refblk, varargin)
 % Wrap whole function in try/catch
 try
 
+  blk = getfullname(get_param(blk, 'Handle'));
+  child_path = [blk, '/', strrep(name, '/', '//')];
   existing_blks = find_system(blk, ...
     'lookUnderMasks', 'all', 'FollowLinks','on', ...
-    'SearchDepth', 1, 'Name', name);
+    'SearchDepth', 1, 'Type', 'block', 'Name', name);
 
-  % Just add block straight away if does not yet exist
-  if isempty(existing_blks)
-    add_block(refblk, [blk,'/',name], 'Name', name, varargin{:});
-    % Done!
+  % A depth-one search can also return blk itself.
+  handles = [];
+  for k = 1:numel(existing_blks)
+    if strcmp(get_param(existing_blks{k}, 'Parent'), blk)
+      handles(end+1) = get_param(existing_blks{k}, 'Handle');
+    end
+  end
+  handles = unique(handles);
+
+  if isempty(handles)
+    add_block(refblk, child_path, 'Name', name, varargin{:});
     return
   end
-
-  % If find_system returned more than one block (should "never" happen, but
-  % sometimes it does!)
-  if length(existing_blks) > 1
-    % Get their handles to see whether they are really the same block
-    handles = cell(size(existing_blks));
-    for k = 1:length(existing_blks)
-      handles{k} = num2str(get_param(existing_blks{k}, 'Handle'));
-    end
-
-    % If more than one handle (should "really never" happen...)
-    if length(unique(handles)) > 1
-      error('casper:MultipleBlocksForName', ...
-            'More than one block in "%s" has name "%s"', blk, name);
-    end
+  if numel(handles) > 1
+    error('casper:MultipleBlocksForName', ...
+          'More than one block in "%s" has name "%s"', blk, name);
   end
 
-  % A block with that name does exist, so re-use it
-  existing_blk = existing_blks{1};
+  % A direct child with that name exists, so re-use it.
+  existing_blk = handles(1);
   
   %check Link status
   link_status = get_param(existing_blk, 'StaticLinkStatus');
@@ -135,7 +132,7 @@ try
     msg = sprintf('%s is already a "%s" so just setting parameters', name, source);
     clog(msg, {'reuse_block_debug', 'reuse_block_reuse'});
     if ~isempty(varargin),
-      set_param([blk,'/',name], varargin{:});
+      set_param(existing_blk, varargin{:});
     end
   else,
     if evalin('base','exist(''casper_force_reuse_block'')') ...
@@ -143,12 +140,12 @@ try
       msg = sprintf('%s is a "%s" and want "%s" but reuse is being forced', name, source, refblk);
       % Log as reuse_block_replace even though reuse is being forced
       clog(msg, {'reuse_block_debug', 'reuse_block_replace'});
-      set_param([blk,'/',name], varargin{:});
+      set_param(existing_blk, varargin{:});
     else
       msg = sprintf('%s is a "%s" but want "%s" so replacing', name, source, refblk);
       clog(msg, {'reuse_block_debug', 'reuse_block_replace'});
-      delete_block([blk,'/',name]);
-      add_block(refblk, [blk,'/',name], 'Name', name, varargin{:});
+      delete_block(existing_blk);
+      add_block(refblk, child_path, 'Name', name, varargin{:});
     end
   end
 catch ex

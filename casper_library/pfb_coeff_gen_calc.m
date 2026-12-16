@@ -35,6 +35,15 @@ function coeff_vector = pfb_coeff_gen_calc(PFBSize, TotalTaps, WindowType, n_inp
 % a = Index of this rom (passing less than 0 will return all coefficients).
 % debug = the coefficients across all inputs and taps form a ramp across the window.
 
+% Mask expressions can retain integer or single types. Use double arithmetic
+% for the sample positions, tap indices and windowed sinc in every ROM.
+PFBSize = double(PFBSize);
+TotalTaps = double(TotalTaps);
+n_inputs = double(n_inputs);
+nput = double(nput);
+fwidth = double(fwidth);
+a = double(a);
+
 % set coefficient vector
 alltaps = TotalTaps*2^PFBSize;
 if a < 0

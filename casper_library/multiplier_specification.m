@@ -18,16 +18,16 @@ elseif length(spec_array) > desired_size
     spec_array = spec_array(1:desired_size);
 end
 
+invalid_stage = find(~ismember(spec_array, [0, 1, 2]), 1);
+if ~isempty(invalid_stage)
+    error('casper:InvalidMultiplierSpecification', ...
+        '%s: multiplier specification for stage %d must be 0, 1, or 2.', ...
+        caller_name, invalid_stage);
+end
+
 temp.use_hdl = 'on'; temp.use_embedded = 'off';
-multipliers_setup = repmat(temp, desired_size);
-clear temp;
+multipliers_setup = repmat(temp, 1, desired_size);
 for ctr = 1 : desired_size,
-    if (spec_array(ctr) > 2) || (spec_array(ctr) < 0),
-        error_string = sprintf('%s: multiplier specification of %i for stage %i is not valid.', caller_name, spec_array(ctr), ctr);
-        clog(error_string,'error');
-        errordlg(error_string);
-        return;
-    end
     temp.use_hdl = 'on'; temp.use_embedded = 'off';
     if spec_array(ctr) == 0,
         temp.use_hdl = 'off'; temp.use_embedded = 'off';

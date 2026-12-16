@@ -147,6 +147,9 @@ hardcode_shifts   = get_var('hardcode_shifts', 'defaults', defaults, varargin{:}
 shift_schedule    = get_var('shift_schedule', 'defaults', defaults, varargin{:});
 dsp48_adders      = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 
+% Validate retained selectors before deleting the existing connections.
+[~, mult_spec] = multiplier_specification(mult_spec, FFTSize, blk);
+
 % bin_pt_in == -1 is a special case for backwards compatibility
 if bin_pt_in == -1
   bin_pt_in = input_bit_width - 1;
@@ -156,10 +159,6 @@ end
 ytick = 60;
 
 delete_lines(blk);
-
-% check the per-stage multiplier specification
-[~, mult_spec] = multiplier_specification(mult_spec, FFTSize, blk);
-clear ~;
 
 %
 % prepare bus creators

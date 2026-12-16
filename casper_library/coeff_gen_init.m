@@ -142,6 +142,8 @@ function coeff_gen_init(blk, varargin)
   end
 
   % Compute the complex, bit-reversed values of the twiddle factors
+  FFTSize = double(FFTSize);
+  Coeffs = double(Coeffs);
   br_indices = bit_rev(Coeffs, FFTSize-1);
   br_indices = -2*pi*1j*br_indices/2^FFTSize;
   ActualCoeffs = exp(br_indices);
@@ -172,6 +174,7 @@ function coeff_gen_init(blk, varargin)
     if strcmp(async, 'on'), add_line(blk, 'en/1', 'dvalid/1'); end
 
   else,
+    StepPeriod = double(StepPeriod);
     vlen = length(ActualCoeffs);
 
     % Get FPGA part from Model Composer block
