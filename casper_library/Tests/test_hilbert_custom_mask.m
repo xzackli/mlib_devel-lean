@@ -7,7 +7,7 @@ start_dir = pwd;
 directory_cleanup = onCleanup(@() clean_test_directory(tmp_dir, start_dir));
 model_handle = new_system(model);
 % Keep the directory cleanup alive until the model has closed.
-model_cleanup = onCleanup(@() close_test_model(model_handle, directory_cleanup));
+model_cleanup = onCleanup(@() close_test_model(model, model_handle, directory_cleanup));
 load_system('simulink');
 load_system('xbsIndex_r4');
 load_system('casper_library_ffts_internal');
@@ -71,8 +71,9 @@ for setting = {'false', 'true', '0', '1'}
 end
 end
 
-function close_test_model(model_handle, ~)
-if bdIsLoaded(model_handle)
+function close_test_model(model, model_handle, ~)
+% bdIsLoaded takes a name. Close only the model created by this test.
+if bdIsLoaded(model) && get_param(model, 'Handle') == model_handle
     close_system(model_handle, 0);
 end
 end

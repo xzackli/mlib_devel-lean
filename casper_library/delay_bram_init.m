@@ -42,9 +42,9 @@ function delay_bram_init(blk, varargin)
   state = {'defaults', defaults, 'tap_child', tap_child, varargin{:}};
   if same_state(blk, state{:}), return, end
   munge_block(blk, varargin{:});
-  delete_lines(blk);
 
   if DelayLen == 0,
+    delete_lines(blk);
     % The tap's parallel sync_delay already passes sync through at zero.
     if tap_child
       reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', 'Position', [40 113 70 127]);
@@ -57,24 +57,7 @@ function delay_bram_init(blk, varargin)
     clog('exiting delay_bram_init',{'trace', 'delay_bram_init_debug'});
     return;
   end
-  
-  %input ports
 
-  reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', ...
-      'Position', [40 113 70 127]);
-
-  %we input to ram either from port or constant
-
-  if strcmp(async, 'on'),
-    reuse_block(blk, 'en', 'built-in/inport', 'Port', '2', ...
-        'Position', [40 73 70 87]);
-  else
-    reuse_block(blk, 'constant', 'xbsIndex_r4/Constant', ...
-        'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
-        'const', '1', 'explicit_period', 'on', 'period', '1', ...
-        'Position', [95 148 130 172]);
-  end
-  
   if strcmp(use_dsp48,'on'), 
     use_rpm = 'on'; 
     use_hdl = 'off';
@@ -86,15 +69,79 @@ function delay_bram_init(blk, varargin)
   end
 
   bitwidth = max(ceil(log2(DelayLen)), 2);
-  reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
+  counter_parameters = { ...
     'cnt_type', 'Count Limited', 'operation', 'Up', ...
     'cnt_to', sprintf('%d', address_count-1), ...
     'start_count', '0' , 'cnt_by_val', '1', ...
     'en', async, 'use_behavioral_HDL', use_hdl, ...
     'n_bits', num2str(bitwidth), ...
-    'bin_pt', '0', ... 
+    'bin_pt', '0', ...
     'use_rpm', use_rpm, 'implementation', implementation, ...
-    'Position', [95 64 130 96]);
+    'Position', [95 64 130 96]};
+  counter = [blk '/counter'];
+  resetless = getSimulinkBlockHandle(counter) ~= -1 && ...
+    ~bram_counter_has_reset(counter) && force_reuse_enabled();
+  if resetless
+    % Validate current interface against current enable mode before applying
+    % requested parameters, then enforce the target interface before delete_lines.
+    current_async = current_counter_async(counter, async);
+    check_resetless_counter(counter, current_async);
+    % A custom mask may change ports only after en is set. Preserve the
+    % original expressions and expire the drawing before the first edit.
+    previous = counter_parameters;
+    for k = 1:2:numel(previous)
+      previous{k+1} = get_param(counter, previous{k});
+    end
+    invalidate_state(blk);
+    try
+      reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', counter_parameters{:});
+      check_resetless_counter(counter, async);
+    catch ex
+      try
+        set_param(counter, previous{:});
+      catch rollback
+        ex = addCause(ex, rollback);
+      end
+      rethrow(ex);
+    end
+  else
+    counter_parameters = [counter_parameters, {'rst', 'off'}];
+  end
+
+  replace_constant = false;
+  keep_constant = false;
+  if strcmp(async, 'off')
+    constant = getSimulinkBlockHandle([blk '/constant']);
+    if constant ~= -1 && ~xilinx_constant_identity_ok(constant)
+      keep_constant = force_reuse_enabled() && bram_write_enable_substitute_ok(constant);
+      replace_constant = ~keep_constant;
+    end
+  end
+
+  delete_lines(blk);
+  reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', ...
+      'Position', [40 113 70 127]);
+
+  if strcmp(async, 'on')
+    reuse_block(blk, 'en', 'built-in/inport', 'Port', '2', ...
+        'Position', [40 73 70 87]);
+  elseif ~keep_constant
+    if replace_constant, delete_block(constant); end
+    reuse_block(blk, 'constant', 'xbsIndex_r4/Constant', ...
+        'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
+        'n_bits', '1', 'bin_pt', '0', 'const', '1', ...
+        'explicit_period', 'on', 'period', '1', ...
+        'Position', [95 148 130 172]);
+  end
+
+  if ~resetless
+    reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', counter_parameters{:});
+    if ~bram_counter_ports_ok(counter, async)
+      % The deleted internal lines leave any obsolete load or control port free.
+      delete_block(counter);
+      reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', counter_parameters{:});
+    end
+  end
 
   if strcmp(async, 'off'),
     reuse_block(blk, 'ram', 'xbsIndex_r4/Single Port RAM', ...
@@ -190,4 +237,23 @@ function restore_input(parent, source, dest, dest_port)
     delete_line(line);
   end
   add_line(parent, source, dest, 'autorouting', 'on');
+end
+
+function check_resetless_counter(counter, async)
+if ~bram_counter_ports_ok(counter, async)
+  error('casper:bramCounterPorts', ...
+    '%s requires %d data inputs, one data output, and no control ports.', counter, strcmp(async, 'on'));
+end
+end
+
+function mode = current_counter_async(counter, fallback)
+mode = fallback;
+dialog = get_param(counter, 'DialogParameters');
+mask_names = get_param(counter, 'MaskNames');
+if (isstruct(dialog) && isfield(dialog, 'en')) || any(strcmp('en', mask_names))
+  val = strtrim(get_param(counter, 'en'));
+  if any(strcmp(val, {'on', 'off'}))
+    mode = val;
+  end
+end
 end

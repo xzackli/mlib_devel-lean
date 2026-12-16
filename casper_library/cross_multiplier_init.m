@@ -27,18 +27,19 @@
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function refactor_storage_init(blk, varargin)
+function cross_multiplier_init(blk, varargin)
 
-defaults = {};
+% Redraw legacy pack/unpack counts and converter widths on the first hit.
+defaults = {'drawing_version', 1};
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'cross_multiplier');
 munge_block(blk, varargin{:});
 delete_lines(blk);
 
-streams = get_var('streams', 'defaults', defaults, varargin{:});
-aggregation = get_var('aggregation', 'defaults', defaults, varargin{:});
-bit_width_in = get_var('bit_width_in', 'defaults', defaults, varargin{:});
-binary_point_in = get_var('binary_point_in', 'defaults', defaults, varargin{:});
+streams = double(get_var('streams', 'defaults', defaults, varargin{:}));
+aggregation = double(get_var('aggregation', 'defaults', defaults, varargin{:}));
+bit_width_in = double(get_var('bit_width_in', 'defaults', defaults, varargin{:}));
+binary_point_in = double(get_var('binary_point_in', 'defaults', defaults, varargin{:}));
 bit_width_out = get_var('bit_width_out', 'defaults', defaults, varargin{:});
 binary_point_out = get_var('binary_point_out', 'defaults', defaults, varargin{:});
 mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
@@ -51,7 +52,7 @@ conv_latency = get_var('conv_latency', 'defaults', defaults, varargin{:});
 reuse_block(blk, 'sync_in', 'built-in/inport', ...
     'Port', '1', 'Position', [30 30 60 45]);
 reuse_block(blk, 'sync_delay', 'xbsIndex_r4/Delay', ...
-    'latency', 'mult_latency+add_latency+1+conv_latency', ...
+    'latency', 'double(mult_latency)+double(add_latency)+1+double(conv_latency)', ...
     'Position', [410 25 460 50]) 
 add_line(blk, 'sync_in/1', 'sync_delay/1');
 reuse_block(blk, 'sync_out', 'built-in/outport', ...
@@ -71,8 +72,8 @@ for input = 0:streams-1,
     % set up uncram block for each stream
     reuse_block(blk, ['unpack',num2str(input)], 'casper_library_flow_control/bus_expand', ...
         'mode', 'divisions of equal size', ...
-        'outputNum', 'aggregation', ...
-        'outputWidth', 'bit_width_in*2', ... 
+        'outputNum', 'double(aggregation)', ...
+        'outputWidth', 'double(bit_width_in)*2', ...
         'outputBinaryPt', '0', 'outputArithmeticType', '0', ...
         'Position', [120 100+(offset+mults)*tick 170 100+(offset+mults+aggregation)*tick]);
     add_line(blk, ['din',num2str(input),'/1'],['unpack',num2str(input),'/1']);
@@ -112,7 +113,7 @@ for input = 0:streams-1,
         %to recombine streams
         pack_name = ['pack', num2str(input), '_', num2str(mult)];
         reuse_block(blk, pack_name, 'casper_library_flow_control/bus_create', ...
-            'inputNum', 'aggregation', ...
+            'inputNum', 'double(aggregation)', ...
             'Position', [800 100+(offset+(mult*aggregation))*tick 850 130+(offset+(mult*aggregation))*tick]);
         
         for substream = 0:aggregation-1,
