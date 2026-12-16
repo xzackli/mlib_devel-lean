@@ -51,6 +51,60 @@ function testPackedCosin(testCase)
   end
 end
 
+function testFixedQuarterWaveCosin(testCase)
+  blk = [testCase.TestData.model, '/cosin'];
+  add_block('casper_library_downconverter/cosin', blk);
+  set_param(blk, 'output0', 'cos', 'output1', '-sin', 'indep_theta', 'off', ...
+    'pack', 'off', 'floating_point', 'off', 'fraction', '0', 'store', '2', ...
+    'phase', '0', 'table_bits', '5', 'n_bits', 'uint8(18)', 'bin_pt', '17', ...
+    'conv_latency', '1', 'bram_latency', '2');
+
+  % Both RAM ports read the sine basis. The reflected address 8 needs +1
+  % (the Q1.17 positive rail) before the per-output sign correction.
+  rail = (2^17 - 1) / 2^17;
+  verify_endpoint(testCase, blk, '0', 'lookup/1', rail);
+  verify_endpoint(testCase, blk, '1', 'lookup/2', rail);
+
+  % A paired ROM uses only the first address, but both endpoint flags.
+  set_param(blk, 'pack', 'on');
+  testCase.verifyTrue(all(ismember({'assert/1 -> add_convert1/1', ...
+    'add_convert1/2 -> Terminator4/1'}, block_wires(blk))));
+  verify_endpoint(testCase, blk, '0', 'c_to_ri/1', 0);
+  verify_endpoint(testCase, blk, '1', 'c_to_ri/2', -1);
+
+  set_param(blk, 'indep_theta', 'on');
+  testCase.verifyTrue(ismember({'assert2/1 -> add_convert1/1'}, block_wires(blk)));
+  verify_endpoint(testCase, blk, '0', 'ROM0_signed/1', 0);
+  verify_endpoint(testCase, blk, '1', 'ROM1_signed/1', -1);
+
+  % At the packing limit the 64-bit word comes from two parallel ROMs.
+  set_param(blk, 'indep_theta', 'off', 'output0', 'sin', 'n_bits', '32', 'bin_pt', '31');
+  testCase.verifyEqual(get_param([blk, '/ROM_high'], 'latency'), 'double(bram_latency)');
+  testCase.verifyEqual(get_param([blk, '/ROM_low'], 'latency'), 'double(bram_latency)');
+  verify_endpoint(testCase, blk, '0', 'c_to_ri/1', (2^31 - 1) / 2^31);
+  verify_endpoint(testCase, blk, '1', 'c_to_ri/2', -1);
+
+  % With the entire requested span stored there is no reflection mux.
+  set_param(blk, 'fraction', '2');
+  testCase.verifyFalse(any(ismember({'endpoint_mux0', 'endpoint_mux1'}, get_param(blk, 'Blocks'))));
+end
+
+function verify_endpoint(testCase, blk, lane, source, expected)
+  address = ['add_convert', lane];
+  delay = ['endpoint_delay', lane];
+  value = ['endpoint_value', lane];
+  mux = ['endpoint_mux', lane];
+  testCase.verifyTrue(all(ismember({'Mux/1 -> endpoint_bit/1', 'endpoint_bit/1 -> endpoint/1'}, ...
+    block_wires([blk, '/', address]))));
+  testCase.verifyEqual(get_param([blk, '/', address, '/endpoint_bit'], 'bit0'), '3');
+  testCase.verifyTrue(all(ismember({[address, '/4 -> ', delay, '/1'], ...
+    [delay, '/1 -> ', mux, '/1'], [source, ' -> ', mux, '/2'], ...
+    [value, '/1 -> ', mux, '/3'], [mux, '/1 -> invert', lane, '/2']}, block_wires(blk))));
+  testCase.verifyEqual(str2double(get_param([blk, '/', value], 'const')), expected);
+  testCase.verifyEqual(get_param([blk, '/', delay], 'latency'), 'double(conv_latency)+double(bram_latency)');
+  testCase.verifyEqual(get_param([blk, '/', mux], 'latency'), '0');
+end
+
 function testFeedbackDelays(testCase)
   blk = [testCase.TestData.model, '/feedback'];
   add_block('casper_library_downconverter/feedback_osc', blk);
