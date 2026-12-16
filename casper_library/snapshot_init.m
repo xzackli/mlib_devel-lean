@@ -6,8 +6,9 @@
 % varargin = {'varname', 'value', ...} pairs
 % 
 % Valid varnames for this block are:
+% storage = 'bram' (DRAM is unsupported without a compatible controller)
 % nsamples = size of buffer (2^nsamples)
-% data_width = the data width [8, 16, 32, 64, 128] 
+% data_width = the data width [8, 16, 32, 64, 128]
 % use_dsp48 = Use DSP48s to implement counters
 % circap = support continual capture after trigger until stop seen
 % offset = support delaying capture for configurable number of samples
@@ -58,6 +59,16 @@ if strcmp(storage, 'dram')
          'Select BRAM storage.'], blk);
 end
 
+nsamples = get_var('nsamples', 'defaults', defaults, varargin{:});
+data_width = get_var('data_width', 'defaults', defaults, varargin{:});
+if ~isnumeric(data_width)
+    data_width = eval(data_width); % popup values are text
+end
+is_dram = strcmp(storage, 'dram');
+if is_dram
+    [dram_sample_width, nsamples] = snapshot_dram_check(nsamples, data_width);
+end
+
 % quickly check debug goto tags
 unique_id = hashcode(blk);
 goto_tag_prefix = ['goto_', num2str(unique_id), '_we'];
@@ -80,6 +91,8 @@ else
 end
 
 munge_block(blk, varargin{:});
+% Version the drawing key for both same_state and save_state.
+varargin = {'snapshot_init_version', 1, varargin{:}};
 if (same_state(blk, 'defaults', defaults, varargin{:})) && (redraw == false)
     return
 end
@@ -87,8 +100,6 @@ clog('snapshot_init: post same_state', 'trace');
 
 dram_dimm = eval(get_var('dram_dimm', 'defaults', defaults, varargin{:}));
 dram_clock = eval(get_var('dram_clock', 'defaults', defaults, varargin{:}));
-nsamples = get_var('nsamples', 'defaults', defaults, varargin{:});
-data_width = eval(get_var('data_width', 'defaults', defaults, varargin{:})); % value in drop down list
 use_dsp48 = get_var('use_dsp48', 'defaults', defaults, varargin{:});
 circap = get_var('circap', 'defaults', defaults, varargin{:});
 offset = get_var('offset', 'defaults', defaults, varargin{:});
@@ -111,13 +122,9 @@ annotation = sprintf('%i wide, %i deep\ndebugID: %s', data_width, 2^nsamples, nu
 set_param(blk,'AttributesFormatString', annotation);
 
 % we double path width and decimate rate for DRAM
-if strcmp(storage, 'dram')
+if is_dram
   nsamples = nsamples - 1;
-  data_width = 128;
-end
-
-if strcmp(storage,'dram') && ((log2(data_width/8) + nsamples + 1) > 31)
-  errordlg('snapshot does not support capture of more than 1Gbytes using DRAM');
+  data_width = 2 * dram_sample_width;
 end
 
 % useful constants
@@ -157,31 +164,39 @@ reuse_block(blk, 'cast', 'xbsIndex_r4/Convert', ...
     'bin_pt', '0', 'quantization', 'Truncate', 'overflow', 'Wrap', 'Latency', '0', ...
     'Position', [335 122 365 138]); 
 add_line(blk, 'ri/1', 'cast/1');
-reuse_block(blk, 'trig', 'built-in/inport', ...
-    'Position', [250 202 280 218], 'Port', '3');
 reuse_block(blk, 'we', 'built-in/inport', ...
     'Position', [250 162 280 178], 'Port', '2');
+reuse_block(blk, 'trig', 'built-in/inport', ...
+    'Position', [250 202 280 218], 'Port', '3');
 
 % basic_ctrl
 clog('basic_ctrl block', 'snapshot_init_detailed_trace');
 
-if strcmp(storage,'dram')
-  dram = 'on'; 
+if is_dram
+  dram = 'on';
   word_size = 144;
+  % basic_ctrl adds a pad byte to each sample and packs the pair.
+  reuse_block(blk, 'dram_sample', 'xbsIndex_r4/Convert', ...
+      'arith_type', 'Unsigned', 'n_bits', num2str(dram_sample_width), ...
+      'bin_pt', '0', 'quantization', 'Truncate', 'overflow', 'Wrap', 'Latency', '0', ...
+      'Position', [370 122 390 138]);
+  add_line(blk, 'cast/1', 'dram_sample/1');
+  ctrl_data = 'dram_sample/1';
 else
   dram = 'off';
   word_size = data_width;
+  ctrl_data = 'cast/1';
 end
 
 reuse_block(blk, 'basic_ctrl', 'casper_library_scopes/snapshot/basic_ctrl', ...
   'dram', dram, 'data_width', num2str(word_size), ...
   'Position', [395 73 455 307]);
-add_line(blk, 'cast/1', 'basic_ctrl/2');
+add_line(blk, ctrl_data, 'basic_ctrl/2');
 add_line(blk, 'we/1', 'basic_ctrl/3');
 add_line(blk, 'trig/1', 'basic_ctrl/4');
 add_line(blk, 'ctrl_combine/1', 'basic_ctrl/5');
 
-% optional ports
+% Keep optional inputs in the same order as the bitfield snapshot wrapper.
 port_count = 3;
 if circular_capture
     port_count = port_count + 1;
@@ -197,6 +212,13 @@ else
     add_line(blk, 'never/1', 'basic_ctrl/6');
 end
 
+if extra_val
+    port_count = port_count + 1;
+    reuse_block(blk, 'vin', 'built-in/inport', ...
+        'Position', [180 82 210 98], 'Port', num2str(port_count));
+    add_line(blk, 'vin/1', 'basic_ctrl/1');
+end
+
 if ext_arm
     port_count = port_count + 1;
     reuse_block(blk, 'arm', 'built-in/inport', ...
@@ -208,8 +230,10 @@ else
         'period', '1', 'Position', [110 627 140 643]);
 end
 add_line(blk, 'arm/1', 'arm_or/2');
+% Reuse named outports so old drawings keep their port block identities.
+output_count = 1;
 reuse_block(blk, 'arm_out', 'built-in/outport', ...
-    'Position', [335 623 365 637], 'Port', '1');
+    'Position', [335 623 365 637], 'Port', num2str(output_count));
 add_line(blk, 'arm_or/1', 'arm_out/1');
 
 if ext_circ
@@ -311,7 +335,7 @@ else
 end
 
 % if using DRAM, write twice per address
-if strcmp(storage, 'dram')
+if is_dram
     burst_size = 1;
 else
     burst_size = 0;
@@ -351,9 +375,6 @@ reuse_block(blk, 'gval', 'built-in/Terminator', ...
     'Position', [1030 92 1045 108]);
 if extra_val
     clog('value in', 'snapshot_init_detailed_trace');
-    reuse_block(blk, 'vin', 'built-in/inport', ...
-        'Position', [180 82 210 98], 'Port', num2str(3+circular_capture+1));
-    add_line(blk, 'vin/1', 'basic_ctrl/1');
 
     % register
     reuse_block(blk, 'val', 'xps_library/Memory/software_register', ...
@@ -388,7 +409,7 @@ reuse_block(blk, 'we_del', 'xbsIndex_r4/Delay', ...
     'latency', '1', 'Position', [880 255 905 275]);
 add_line(blk, 'add_gen/4', 'we_del/1'); % we
 
-if strcmp(storage, 'dram')
+if is_dram
     % DRAM block
     reuse_block(blk, 'dram', 'xps_library/dram', ...
         'dimm', num2str(dram_dimm), 'ip_clock', num2str(dram_clock), ...
@@ -446,8 +467,9 @@ if strcmp(storage, 'dram')
     reuse_block(blk, 'grd_valid', 'built-in/Terminator', ...
         'Position', [1215 292 1230 308]);
     add_line(blk, 'dram/4', 'grd_valid/1');
+    output_count = output_count + 1;
     reuse_block(blk, 'ready', 'built-in/outport', ...
-        'Port', '1', 'Position', [1210 347 1240 363]);
+        'Port', num2str(output_count), 'Position', [1210 347 1240 363]);
     add_line(blk, 'dram/5', 'ready/1');
 
 else
@@ -479,11 +501,11 @@ if provide_outputs
     add_line(blk, 'addr_const/1', 'addr_compare/2');
     add_line(blk, 'add_gen/4', 'addr_compare/3');
     reuse_block(blk, 'out_data', 'built-in/outport', ...
-        'Position', [945 520 975 535], 'Port', '1');
+        'Position', [945 520 975 535], 'Port', num2str(output_count + 1));
     reuse_block(blk, 'out_we', 'built-in/outport', ...
-        'Position', [945 550 975 565], 'Port', '2');
+        'Position', [945 550 975 565], 'Port', num2str(output_count + 2));
     reuse_block(blk, 'out_done', 'built-in/outport', ...
-        'Position', [945 580 975 595], 'Port', '3');
+        'Position', [945 580 975 595], 'Port', num2str(output_count + 3));
     reuse_block(blk, 'out_data_del', 'xbsIndex_r4/Delay', ...
         'latency', '1', 'Position', [845 520 875 535]);
     reuse_block(blk, 'out_we_del', 'xbsIndex_r4/Delay', ...

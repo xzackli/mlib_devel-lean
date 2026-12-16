@@ -3,6 +3,8 @@ function raxi_init(blk)
 clog(sprintf('entering raxi_init(%s)', blk), 'trace');
 check_mask_type(blk, 'raxi');
 try
+    % Validate the mask before changing the existing drawing.
+    [numios, current_names, current_widths, current_bins, current_types] = raxi_maskcheck(blk);
     munge_block(blk);
     remove_all_blks(blk, 1);
     delete_lines(blk);
@@ -12,9 +14,6 @@ catch ex
     end
     dump_and_rethrow(ex);
 end
-
-% perform a sanity check on the mask values
-[numios, current_names, current_widths, current_bins, current_types] = raxi_maskcheck(blk);
 
 % should we make a sim in/out?
 simport = true;

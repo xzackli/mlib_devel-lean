@@ -53,6 +53,10 @@ snap_offset =       get_param(blk, 'snap_offset');
 snap_value =        get_param(blk, 'snap_value');
 snap_use_dsp48 =    get_param(blk, 'snap_use_dsp48');
 snap_delay =        eval(get_param(blk, 'snap_delay'));
+if strcmp(snap_storage, 'dram')
+    [snap_data_width, snap_nsamples] = snapshot_dram_check(snap_nsamples, snap_data_width);
+end
+
 try
     old_snaps = 0;
     snap_ext_arm = get_param(blk, 'snap_ext_arm');
@@ -75,6 +79,7 @@ fld_bps = 'io_bps';
 fld_wid = 'io_widths';
 fld_typ = 'io_types';
 [io_numios, io_current_names, io_current_widths, io_current_bins, io_current_types] = bitfield_maskcheck(blk, blktype, fld_nms, fld_typ, fld_bps, fld_wid);
+validate_field_names(fld_nms, io_current_names);
 
 if strcmp(snap_value, 'on')
     blktype = 3;
@@ -83,6 +88,7 @@ if strcmp(snap_value, 'on')
     fld_wid = 'extra_widths';
     fld_typ = 'extra_types';
     [extra_numios, extra_current_names, extra_current_widths, extra_current_bins, extra_current_types] = bitfield_maskcheck(blk, blktype, fld_nms, fld_typ, fld_bps, fld_wid);
+    validate_field_names(fld_nms, extra_current_names);
 end
 
 munge_block(blk);
@@ -142,7 +148,8 @@ reuse_block(blk, 'ss', 'casper_library_scopes/snapshot', ...
 
 reuse_block(blk, 'arm_out', 'built-in/outport', ...
     'Position', [850 147 880 163], 'Port', '1');
-add_line(blk, 'ss/1', 'arm_out/1');
+arm_out_port = get_param([blk, '/ss/arm_out'], 'Port');
+add_line(blk, ['ss/', arm_out_port], 'arm_out/1');
 
 if snap_delay > 0
     add_line(blk, 'buscreate/1', 'io_delay/1');
@@ -248,7 +255,7 @@ if strcmp(snap_value, 'on')
         'inputNum', num2str(extra_numios));
     % delay
     if snap_delay > 0
-        reuse_block(blk, 'extra_delay', 'casper_library_delays/pipeline', 'csp_latency', num2str(snap_delay), ...
+        reuse_block(blk, 'extraval_delay', 'casper_library_delays/pipeline', 'csp_latency', num2str(snap_delay), ...
             'Position', [x_start + (x_size * 3.5), y_pos + 500 - (y_size * 0.5), x_start + (x_size * 3.5) + x_size, y_pos + 500 + (y_size * 0.5)]);
     end
     % cast the output of the buscreate to 32-bits for the snap extra val
@@ -258,8 +265,8 @@ if strcmp(snap_value, 'on')
     % connect them
     snapport = snapport + 1;
     if snap_delay > 0
-        add_line(blk, 'extracreate/1', 'extra_delay/1');
-        add_line(blk, 'extra_delay/1', 'extracast/1');
+        add_line(blk, 'extracreate/1', 'extraval_delay/1');
+        add_line(blk, 'extraval_delay/1', 'extracast/1');
     else
         add_line(blk, 'extracreate/1', 'extracast/1');
     end
@@ -346,15 +353,16 @@ if old_snaps == 0
     end
     
     if strcmp(snap_provide_outputs, 'on')
-        reuse_block(blk, 'out_data', 'built-in/outport', ...
-            'Port', '1', 'Position', [770 160 800 175]);
-        reuse_block(blk, 'out_we', 'built-in/outport', ...
-            'Port', '2', 'Position', [770 190 800 205]);
-        reuse_block(blk, 'out_done', 'built-in/outport', ...
-            'Port', '3', 'Position', [770 220 800 235]);
-        add_line(blk, 'ss/1', 'out_data/1');
-        add_line(blk, 'ss/2', 'out_we/1');
-        add_line(blk, 'ss/3', 'out_done/1');
+        output_names = {'out_data', 'out_we', 'out_done'};
+        for p = 1 : numel(output_names)
+            name = output_names{p};
+            y = 160 + 30 * (p - 1);
+            reuse_block(blk, name, 'built-in/outport', ...
+                'Port', num2str(p + 1), 'Position', [770 y 800 y+15]);
+            % Use the child's named ports so an optional DRAM ready port is skipped.
+            child_port = get_param([blk, '/ss/', name], 'Port');
+            add_line(blk, ['ss/', child_port], [name, '/1']);
+        end
     end
 end
     
@@ -421,4 +429,13 @@ clean_blocks(blk);
 clog('exiting bitsnap_init','trace');
 
 % end of main function
+end
+
+function validate_field_names(mask_name, names)
+for p = 2 : numel(names)
+    first = find(strcmp(names(1:p-1), names{p}), 1);
+    if ~isempty(first)
+        error('%s repeats field "%s" at positions %d and %d.', mask_name, names{p}, first, p);
+    end
+end
 end
