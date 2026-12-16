@@ -24,52 +24,59 @@ Programmable Wideband Delay
 
 Summary 
 ---------
-A delay block that uses single port BRAM for its storage and has a
-run-time programmable delay for simultaneous inputs.
+A BRAM-based delay block with a run-time programmable delay for parallel
+inputs representing consecutive samples.
 
 Mask Parameters 
 -----------------
 
-+---------------------------------------+-------------------+--------------------------------------------------------------------------------------------------+
-| Parameter                             | Variable          | Description                                                                                      |
-+=======================================+===================+==================================================================================================+
-| Max Delay                             | max\_delay        | The maximum length of delay which can be provided (in sample clock cycles).                      |
-+---------------------------------------+-------------------+--------------------------------------------------------------------------------------------------+
-| Number of simultaneous inputs (2^?)   | n\_inputs\_bits   | Number of sequential time series inputs (specified in power of 2) required to the delay block.   |
-+---------------------------------------+-------------------+--------------------------------------------------------------------------------------------------+
-| BRAM Latency                          | bram\_latency     | The latency of the underlying storage BRAM.                                                      |
-+---------------------------------------+-------------------+--------------------------------------------------------------------------------------------------+
-| Select type of BRAM                   | bram\_type        | Selects the type of BRAM (Single or Dual Port) to be used by the delay module.                   |
-+---------------------------------------+-------------------+--------------------------------------------------------------------------------------------------+
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
+| Parameter                           | Variable          | Description                                                                           |
++=====================================+===================+=======================================================================================+
+| Max Delay                           | max\_delay        | Requested capacity in serial sample clocks.                                           |
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
+| Number of simultaneous inputs (2^?) | n\_inputs\_bits   | Base-two logarithm of the number of lanes.                                            |
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
+| BRAM Latency                        | bram\_latency     | BRAM latency in clocks. Minimum 1, default 2.                                         |
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
+| Select type of BRAM                 | bram\_type        | Single Port or Dual Port (default).                                                   |
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
+| Asynchronous operation              | async             | Adds en and dvalid. Available with Dual Port only.                                    |
++-------------------------------------+-------------------+---------------------------------------------------------------------------------------+
 
 Ports 
 -------
 
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
-| Port        | Dir   | Data Type          | Description                                                                       |
-+=============+=======+====================+===================================================================================+
-| delay       | in    | Unsigned Integer   | The runtime programmable delay value.                                             |
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
-| sync        | in    | Boolean            | Sync pulse to synchronize this delay block with the other blocks in the design.   |
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
-| data\_in    | in    |  ???               | The simultaneous signals to be delayed.                                           |
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
-| sync\_out   | out   | boolean            | Synchronizing output pulse from the delay block.                                  |
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
-| data\_out   | out   | inherited          | The delayed simultaneous outputs.                                                 |
-+-------------+-------+--------------------+-----------------------------------------------------------------------------------+
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| Port                 | Dir   | Data Type          | Description                                                         |
++======================+=======+====================+=====================================================================+
+| sync                 | in    | Boolean            | Synchronization pulse.                                              |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| delay                | in    | Unsigned Integer   | Requested delay in serial sample clocks.                            |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| ld\_delay            | in    | Boolean            | Capture delay on the clock edge when asserted.                      |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| data\_in0 … N-1      | in    | Inherited          | The N input lanes to delay.                                         |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| en                   | in    | Boolean            | Enables bank address advancement in asynchronous mode.              |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| sync\_out            | out   | Boolean            | Delayed synchronization pulse.                                      |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| data\_out0 … N-1     | out   | Inherited          | The N delayed output lanes.                                         |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
+| dvalid               | out   | Boolean            | Delayed enable indicating valid output in asynchronous mode.        |
++----------------------+-------+--------------------+---------------------------------------------------------------------+
 
-Description 
+Description
 -------------
-A delay block that uses single port BRAM for its storage and has a
-run-time programmable delay for sequential time series inputs. The block
-incurs a minimum delay as specified at the bottom of the block name. By
-default this is added to the user's requested delay.
 
-Maximum delay should be in terms of powers of 2, if not, the block
-converts the maximum delay provided by user to the nearest power of 2.
+With ``ld_delay`` low, the block holds the last captured delay command.
+The requested capacity is rounded up to a power of two per bank after
+dividing by the lane count. Dual Port requires a capacity greater than
+one frame. Single Port requires a rounded capacity of at least two
+entries more than the BRAM latency in each bank.
 
-Single port BRAM introduces glitches in the output if the programmable
-runtime delay is increased campared to the last entry. The minimum
-acceptable BRAM latency (Single and Dual Port) is 1, by default kept at
-4.
+The block has a fixed baseline delay in addition to the requested
+delay. Single Port adds an internal address offset and clips commands
+to the largest value that fits with that offset. Changing a Single Port
+delay can disturb the buffered output while the addresses settle.

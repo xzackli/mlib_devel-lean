@@ -95,7 +95,8 @@ check_selection(tap, '32', '32', '127', '7');
 delay = get_param([tap '/delay'], 'Handle');
 baseline_tap_init(tap, 'acc_len', 64, 'ant_sep', 2);
 assert(strcmp(get_param([tap '/delay/counter'], 'n_bits'), '6'));
-assert(strcmp(get_param([tap '/delay/ram'], 'depth'), '64'));
+assert(strcmp(get_param([tap '/delay/ram'], 'depth'), '2^6'));
+assert_double_parameter([tap '/delay/ram'], 'depth', 64);
 check_selection(tap, '64', '128', '255', '8');
 assert(get_param([tap '/delay'], 'Handle') == delay);
 assert_connected(tap, 'a_del', 'delay');
@@ -426,7 +427,8 @@ set_param(dly, 'latency', '1');
 assert_sync_delay(delay);
 assert(isequal(get_param(tap, 'UserData'), cache));
 init(tap, params{:});
-assert(strcmp(get_param(dly, 'latency'), 'DelayLen'));
+assert(strcmp(get_param(dly, 'latency'), 'double(DelayLen)'));
+assert_double_parameter(dly, 'latency', lengths(1));
 assert_wires(tap, connections);
 
 % A model variable shadows MATLAB's builtin pi in this custom expression.
@@ -439,7 +441,8 @@ get_param(delay, 'MaskWSVariables');
 assert(resolved && isa(value, 'double') && value == lengths(1) + 5);
 assert(isequal(get_param(tap, 'UserData'), cache));
 init(tap, params{:});
-assert(strcmp(get_param(dly, 'latency'), 'DelayLen'));
+assert(strcmp(get_param(dly, 'latency'), 'double(DelayLen)'));
+assert_double_parameter(dly, 'latency', lengths(1));
 workspace.evalin('clear pi');
 
 % Leave the delay block and its parameters in place but bypass its output.
@@ -510,7 +513,8 @@ counter = [delay '/counter'];
 ram = [delay '/ram'];
 assert_sync_delay(delay);
 assert(strcmp(get_param(counter, 'n_bits'), '2'));
-assert(strcmp(get_param(ram, 'depth'), '4'));
+assert(strcmp(get_param(ram, 'depth'), '2^2'));
+assert_double_parameter(ram, 'depth', 4);
 callback = get_param(delay, 'MaskInitialization');
 set_param(delay, 'MaskInitialization', '');
 
@@ -519,10 +523,15 @@ params = get_mask_params(tap);
 baseline_tap_init(tap, params{:});
 assert_sync_delay(delay);
 assert(strcmp(get_param(counter, 'n_bits'), '5'));
-assert(strcmp(get_param(ram, 'depth'), '32'));
-% Modern redraws emit the validated terminal and RAM latency as literals.
-assert(strcmp(get_param(counter, 'cnt_to'), '29'));
-assert(strcmp(get_param(ram, 'latency'), '2'));
+assert(strcmp(get_param(ram, 'depth'), '2^5'));
+assert_double_parameter(ram, 'depth', 32);
+% The stock counter and RAM keep live, double-valued mask bindings.
+terminal = 'double(DelayLen) - double(bram_latency) - 1';
+latency = 'double(bram_latency)';
+assert(strcmp(get_param(counter, 'cnt_to'), terminal));
+assert(strcmp(get_param(ram, 'latency'), latency));
+assert_double_parameter(counter, 'cnt_to', 29);
+assert_double_parameter(ram, 'latency', 2);
 connections = {'a_del/1', 'delay/1'; 'delay/1', 'Delay3/1'};
 assert_wires(tap, connections);
 
@@ -535,10 +544,10 @@ assert_wires(tap, connections);
 baseline_tap_init(tap, params{:});
 assert(strcmp(get_param(delay, 'DelayLen'), '32'));
 
-faults = {delay, 'DelayLen', 'uint8(32)', '32'; ...
-    counter, 'n_bits', '2', '5'; ram, 'depth', '4', '32'; ...
-    counter, 'cnt_to', '1', '29'; ...
-    ram, 'latency', 'bram_latency + 1', '2'};
+faults = {delay, 'DelayLen', 'uint8(32)', '32', 32; ...
+    counter, 'n_bits', '2', '5', 5; ram, 'depth', '4', '2^5', 32; ...
+    counter, 'cnt_to', '1', terminal, 29; ...
+    ram, 'latency', 'bram_latency + 1', latency, 2};
 for k = 1:size(faults, 1)
     child = faults{k,1};
     field = faults{k,2};
@@ -547,6 +556,7 @@ for k = 1:size(faults, 1)
     assert_wires(tap, connections);
     baseline_tap_init(tap, params{:});
     assert(strcmp(get_param(child, field), faults{k,4}));
+    assert_double_parameter(child, field, faults{k,5});
     assert_wires(tap, connections);
 end
 
@@ -850,7 +860,8 @@ delay_cache = get_param(delay, 'UserData');
 set_param(counter, 'cnt_type', 'Free Running');
 assert(strcmpi(get_param(counter, 'cnt_type'), 'Free Running'));
 assert(strcmp(get_param(counter, 'n_bits'), '4'));
-assert(strcmp(get_param(counter, 'cnt_to'), '13'));
+assert(strcmp(get_param(counter, 'cnt_to'), 'double(DelayLen) - double(bram_latency) - 1'));
+assert_double_parameter(counter, 'cnt_to', 13);
 assert(isequal(get_param(tap, 'UserData'), tap_cache));
 assert(isequal(get_param(delay, 'UserData'), delay_cache));
 baseline_tap_init(tap, params{:});

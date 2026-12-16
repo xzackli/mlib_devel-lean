@@ -37,11 +37,15 @@ Mask Parameters
 +---------------+----------------+---------------------------------------------------------------------------------------------------------+
 | Parameter     | Variable       | Description                                                                                             |
 +===============+================+=========================================================================================================+
-| Delay Depth   | delay\_depth   | The length of the delay.                                                                                |
+| Delay Depth   | delay          | The length of the delay.                                                                                |
 +---------------+----------------+---------------------------------------------------------------------------------------------------------+
 | Bit Width     | n\_bits        | Specifies the width of the real/imaginary components. Width of each component is assumed equal.         |
 +---------------+----------------+---------------------------------------------------------------------------------------------------------+
-| Use BRAM      | use\_bram      | Set to 1 to implement the delay using BRAM. If 0, the delay will be implemented using SLR16 elements.   |
+| Binary Point  | bin\_pt        | The binary point position of each component.                                                            |
++---------------+----------------+---------------------------------------------------------------------------------------------------------+
+| Use BRAM      | use\_bram      | Set to 1 for BRAM storage or 0 for SLR16 elements.                                                      |
++---------------+----------------+---------------------------------------------------------------------------------------------------------+
+| BRAM Latency  | bram\_latency  | The latency of the underlying BRAM, used when Use BRAM is set to 1.                                     |
 +---------------+----------------+---------------------------------------------------------------------------------------------------------+
 
 Ports 

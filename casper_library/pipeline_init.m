@@ -31,30 +31,20 @@ function pipeline_init(blk, varargin)
 % latency = number of cycles N to delay (z^-N)
 
 % Declare any default values for arguments you might like.
-defaults = {};
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+defaults = {'block_version', 2};
 
 check_mask_type(blk, 'pipeline');
-munge_block(blk, varargin{:});
-
 latency = get_var('latency', 'defaults', defaults, varargin{:});
+validateattributes(latency, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, mfilename, 'latency');
 
-try
-   get_param([blk],'csp_latency');
-catch ME
-   try
-       update_casper_block([blk])
-       disp([ME.identifier,' ','Old 2016b bus_replicate block, upgrading to new toolflow'])
-   catch ME
-   end
-end
+latency = double(latency);
 
+% Both mask versions pass the resolved latency to this callback. Replace
+% the legacy mask through update_casper_blocks outside mask initialization.
+if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+set_param(blk, 'UserData', []);
+munge_block(blk, varargin{:});
 delete_lines(blk);
-
-if (latency < 0)
-    error('pipeline_init.m: Latency setting must be greater than or equal to 0');
-    return;
-end
 
 % Add ports
 reuse_block(blk, 'd', 'built-in/inport',  'Position', [15 48 45 62], 'Port', '1');

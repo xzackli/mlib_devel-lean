@@ -36,46 +36,26 @@ function delay_tree_init(blk, varargin)
 defaults = { ...
     'fanout', 4, ...
     'bfac', 2, ...
+    'block_version', 2, ...
 };
 
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'delay_tree');
-munge_block(blk, varargin{:});
 
 % Retrieve values from mask fields.
 fanout = get_var('fanout', 'defaults', defaults, varargin{:});
 bfac = get_var('bfac', 'defaults', defaults, varargin{:});
 
-% Validate input fields.
-
-if (fanout < 1),
-    errordlg('Invalid fanout. Should be greater than zero.');
-    return
-end
-
-if (bfac < 2),
-    errordlg('Invalid branching factor. Should be greater than one.');
-    return
-end
-
-if (bfac > fanout),
-    errordlg('Branching factor cannot exceed fanout.');
-    return
-end
-
-% Calculate number of columns.
-
-if (bfac == 2),
-    num_cols = nextpow2(fanout);
-else
-    num_cols = ceil(log2(fanout)/log2(bfac));
-end
+[num_cols, fanout, bfac] = delay_tree_columns(blk, fanout, bfac);
+if isempty(num_cols), return, end
 
 %%%%%%%%%%%%%%%
 % Draw blocks %
 %%%%%%%%%%%%%%%
 
 % Delete all wires.
+set_param(blk, 'UserData', []);
+munge_block(blk, varargin{:});
 delete_lines(blk);
 
 ypos = 50*.5*bfac^num_cols;
@@ -163,4 +143,4 @@ set_param(blk, 'AttributesFormatString', fmtstr);
 
 % Save block state to stop repeated init script runs.
 save_state(blk, 'defaults', defaults, varargin{:});
-
+end

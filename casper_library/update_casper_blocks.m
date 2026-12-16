@@ -33,6 +33,14 @@ function update_casper_blocks(sys, varargin)
 
   % For now, we require that sys is either an unlinked subsytem or a
   % block_diagram
+  sys = getfullname(sys);
+  if ismember(sys, {'casper_library_delays/finedelay_fstop_prog', ...
+      'casper_library_delays/finedelay_fstop_prog_cordic', ...
+      'casper_library/Delays/finedelay_fstop_prog', ...
+      'casper_library/Delays/finedelay_fstop_prog_cordic'})
+    return
+  end
+  root = sys;
   type = get_param(sys,'Type');
   if strcmpi(type, 'block')
     % Make sure it is subsystem that is not linked to a library
@@ -79,6 +87,7 @@ function update_casper_blocks(sys, varargin)
       blks = find_system(sys, 'LookUnderMasks', 'all', ...
         'SourceBlock', special_blocks{n});
       for m = 1:length(blks)
+          if inside_unlinked_fringe(blks{m}, root), continue, end
           set_param(blks{m}, 'SourceBlock', ...
               casper_library_forwarding_table(special_blocks{n}));
       end
@@ -110,34 +119,147 @@ function update_casper_blocks(sys, varargin)
   %  fprintf('  %3d %s\n', k, anc_blks{k});
   %end
 
-  % Concatenate the lists of blocks then sort.  Sorting the list optimizes the
-  % culling process that follows.
-  blks = sort([ref_blks; anc_blks]);
+  % Include linked and copied legacy pipelines in either comment mode.
+  % An explicit IncludeCommented option takes precedence over this default.
+  options = varargin;
+  if ~any(strcmpi(options(1:2:end), 'IncludeCommented'))
+    options = [{'IncludeCommented', 'on'}, options];
+  end
+  source_options = options;
+  if ~any(strcmpi(options(1:2:end), 'MaskType'))
+    options = [options, {'MaskType', 'pipeline'}];
+  end
+  pipeline_blks = find_system(sys, 'RegExp', 'on', 'LookUnderMasks', 'all', 'FollowLinks', 'off', options{:});
+  if ~any(strcmpi(source_options(1:2:end), 'SourceBlock'))
+    source_options = [source_options, {'SourceBlock', '^casper_library(_delays|/Delays)/pipeline$'}];
+  end
+  source_pipelines = find_system(sys, 'RegExp', 'on', 'LookUnderMasks', 'all', 'FollowLinks', 'off', source_options{:});
+  pipeline_blks = unique([pipeline_blks(:); source_pipelines(:)]);
+  pipeline_blks = pipeline_blks(~cellfun(@(b) inside_unlinked_fringe(b, root), pipeline_blks));
+  stage = cellfun(@legacy_pipeline, pipeline_blks);
+  stage(~stage) = cellfun(@unresolved_modern_pipeline, pipeline_blks(~stage));
+  pipeline_blks = pipeline_blks(stage);
+  source_pipelines = source_pipelines(cellfun(@(b) ...
+      strcmp(inactive_casper_source(b), 'casper_library_delays/pipeline'), source_pipelines));
+  % A forwarded link can expose only SourceBlock. The shipped CORDIC
+  % copy callbacks can leave only the mask identifying a fringe block.
+  source_options = varargin;
+  if ~any(strcmpi(source_options(1:2:end), 'SourceBlock'))
+    source_options = [source_options, {'SourceBlock', '^casper_library(_delays|/Delays)/finedelay_fstop_prog(_cordic)?$'}];
+  end
+  source_fringe = find_system(sys, 'RegExp', 'on', 'LookUnderMasks', 'all', 'FollowLinks', 'off', source_options{:});
+  mask_options = varargin;
+  if ~any(strcmpi(mask_options(1:2:end), 'MaskType'))
+    mask_options = [mask_options, {'MaskType', '^finedelay_fstop_prog(_cordic)?$'}];
+  end
+  mask_fringe = find_system(sys, 'RegExp', 'on', 'LookUnderMasks', 'all', 'FollowLinks', 'off', mask_options{:});
+  fringe_blks = unique([source_fringe(:); mask_fringe(:)]);
+  fringe_blks = fringe_blks(cellfun(@(b) ~isempty(fringe_library_source(b)), fringe_blks));
+  blks = unique([ref_blks; anc_blks; pipeline_blks(:); source_pipelines(:); fringe_blks]);
 
-  % Even though we say "FollowLinks=off", find_system will still search through
-  % block's with disabled links.  To make sure we don't update blocks inside
-  % subsystems with disabled links, we need to cull the list of blocks.  For
-  % each block found, we remove any blocks that start with "block_name/".
-  keepers = ones(size(blks));
-  for k = 1:length(blks)
-    % If this block has not yet been culled, cull its sub-blocks.  (If it has
-    % already been culled, then its sub-blocks have also been culled already.)
-    if keepers(k)
-      pattern = ['^', blks{k}, '/'];
-      keepers(find(cellfun('length', regexp(blks, pattern)))) = 0;
+  % Cull children covered by a selected owner. Disabled links can also
+  % expose CASPER blocks inside an unselected user-library subsystem.
+  keepers = true(size(blks));
+  for k = 1:numel(blks)
+    if inside_unlinked_fringe(blks{k}, root)
+      keepers(k) = false;
+      continue
+    end
+    parent = get_param(blks{k}, 'Parent');
+    while ~isempty(parent) && ~strcmp(blks{k}, root)
+      if any(strcmp(blks, parent))
+        keepers(k) = false;
+        break
+      end
+      if strcmp(parent, root), break, end
+      parent = get_param(parent, 'Parent');
     end
   end
-  blks = blks(find(keepers));
+  blks = blks(keepers);
 
   fprintf('found %d\n', length(blks));
 
-  for k = 1:length(blks)
-    fprintf('updating block %s...\n', blks{k});
-    update_casper_block(blks{k});
+  % A structural initializer may configure every pipeline, even when another
+  % kind of child is updated. Stage selected legacy and unresolved siblings first.
+  pipelines = intersect(blks, pipeline_blks, 'stable');
+  parents = cellfun(@(b) get_param(b, 'Parent'), pipelines, 'UniformOutput', false);
+  for parent = unique(parents(:).', 'stable')
+    group = pipelines(strcmp(parents, parent{1}));
+    if strcmp(get_param(parent{1}, 'Type'), 'block') && strcmp(get_param(parent{1}, 'Mask'), 'on') && ...
+        ~isempty(get_param(parent{1}, 'MaskInitialization'))
+      fprintf('updating pipelines in %s...\n', parent{1});
+      update_casper_block(group);
+    else
+      for k = 1:numel(group)
+        fprintf('updating block %s...\n', group{k});
+        update_casper_block(group{k});
+      end
+    end
+  end
+  remaining = setdiff(blks, pipelines, 'stable');
+  for k = 1:numel(remaining)
+    fprintf('updating block %s...\n', remaining{k});
+    update_casper_block(remaining{k});
   end
 
   % Don't show done message for zero blocks
   if length(blks) > 0
     fprintf('done updating %d blocks in %s\n', length(blks), sys);
   end
+end
+
+function match = legacy_pipeline(blk)
+match = strcmp(get_param(blk, 'Type'), 'block');
+if ~match, return, end
+[~, saved_names] = unresolved_casper_mask(blk);
+mask_names = get_param(blk, 'MaskNames');
+names = [mask_names(:); saved_names(:)];
+status = get_param(blk, 'StaticLinkStatus');
+match = ismember('latency', names) && ~ismember('csp_latency', names);
+if ~match, return, end
+switch status
+    case 'inactive'
+        source = inactive_casper_source(blk, get_param(blk, 'AncestorBlock'));
+    case 'resolved'
+        source = inactive_casper_source(blk, [], get_param(blk, 'ReferenceBlock'));
+    case 'unresolved'
+        if isfield(get_param(blk, 'ObjectParameters'), 'SourceBlock')
+            source = inactive_casper_source(blk, [], [], get_param(blk, 'SourceBlock'));
+        else
+            source = inactive_casper_source(blk);
+        end
+    case 'none'
+        match = is_unlinked_legacy_pipeline(blk);
+        return
+    otherwise
+        source = inactive_casper_source(blk);
+end
+match = strcmp(casper_library_forwarding_table(source), 'casper_library_delays/pipeline');
+end
+
+function match = unresolved_modern_pipeline(blk)
+match = strcmp(get_param(blk, 'Type'), 'block') && ...
+    strcmp(get_param(blk, 'StaticLinkStatus'), 'unresolved') && ...
+    strcmp(inactive_casper_source(blk), 'casper_library_delays/pipeline');
+if ~match, return, end
+[~, saved_names] = unresolved_casper_mask(blk);
+mask_names = get_param(blk, 'MaskNames');
+match = ismember('csp_latency', mask_names) || ismember('csp_latency', saved_names);
+end
+
+function match = inside_unlinked_fringe(blk, root)
+% An unlinked fringe subsystem owns its contents, even when a search
+% filter excludes the owner or its mask has been customized.
+match = false;
+if strcmp(blk, root), return, end
+parent = get_param(blk, 'Parent');
+while ~isempty(parent) && strcmp(get_param(parent, 'Type'), 'block')
+    if ismember(get_param(parent, 'MaskType'), {'finedelay_fstop_prog', 'finedelay_fstop_prog_cordic'}) && ...
+            ismember(get_param(parent, 'StaticLinkStatus'), {'none', 'inactive'})
+        match = true;
+        return
+    end
+    if strcmp(parent, root), return, end
+    parent = get_param(parent, 'Parent');
+end
 end

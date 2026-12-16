@@ -18,72 +18,76 @@ defaults = { ...
   'n_inputs_bits', 2, ...
   'bram_latency', 2, ...
   'bram_type', 'Dual Port', ...
-  'async', 'off'};
+  'async', 'off', ...
+  'block_version', 2};
  
-% if parameter is changed then only it will redraw otherwise will exit
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-
-% Checks whether the block selected is correct with this called function.
 check_mask_type(blk, 'delay_wideband_prog');
- 
-%Sets the variable to the sub-blocks (scripted ones), also checks whether
-%to update or prevent from any update
-munge_block(blk, varargin{:});
- 
+
 % sets the variable needed
 max_delay         = get_var('max_delay', 'defaults', defaults, varargin{:});
 n_inputs_bits     = get_var('n_inputs_bits', 'defaults', defaults, varargin{:});
-ram_bits          = ceil(log2(max_delay/(2^n_inputs_bits)));
 bram_latency      = get_var('bram_latency', 'defaults', defaults, varargin{:});
 bram_type         = get_var('bram_type', 'defaults', defaults,varargin{:});
 async             = get_var('async', 'defaults', defaults,varargin{:});
 
-if strcmp(async, 'on') && strcmp(bram_type, 'Single Port'),
-  clog('Delays must be implemented in dual port memories when in asynchronous mode', {log_group, 'error'}); 
-  error('Delays must be implemented in dual port memories when in asynchronous mode in the delay_wideband_prog block'); 
+single_port = strcmp(bram_type, 'Single Port');
+asynchronous = strcmp(async, 'on');
+if asynchronous && single_port
+  error('Delays must be implemented in dual port memories when in asynchronous mode in the delay_wideband_prog block');
 end
- 
-% Begin redrawing
+
+if islogical(max_delay), max_delay = double(max_delay); end
+validateattributes(max_delay, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative', '<=', flintmax}, mfilename, 'max_delay');
+exact_bram_timing = 0;
+if max_delay > 0
+  if islogical(n_inputs_bits), n_inputs_bits = double(n_inputs_bits); end
+  validateattributes(n_inputs_bits, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative', '<=', 52}, mfilename, 'n_inputs_bits');
+  if islogical(bram_latency), bram_latency = double(bram_latency); end
+  validateattributes(bram_latency, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive', '<', flintmax}, mfilename, 'bram_latency');
+  n_inputs_bits = double(n_inputs_bits);
+  bram_latency = double(bram_latency);
+  n_inputs = 2^n_inputs_bits;
+  % Division by the power-of-two lane count is exact in the validated range.
+  bank_depth = ceil(double(max_delay)/n_inputs);
+  [fraction, exponent] = log2(bank_depth);
+  ram_bits = exponent - (fraction == 0.5);
+  if single_port
+    bank_capacity = 2^ram_bits;
+    if bram_latency >= bank_capacity - 1
+      error(['delay_wideband_prog: rounded Single Port capacity must be at least ' ...
+        'BRAM latency + 2 per lane (got %.0f entries per lane for latency %.0f).'], bank_capacity, bram_latency);
+    end
+    delay_offset = (bram_latency + 1)*n_inputs;
+    delay_cap = bank_capacity*n_inputs - delay_offset - 1;
+  elseif ram_bits < 1
+    error('delay_wideband_prog: Dual Port Max Delay must exceed one frame (%.0f samples).', n_inputs);
+  end
+  % Include the exact bank geometry and latency in the redraw key.
+  exact_bram_timing = [bank_depth bram_latency n_inputs_bits];
+end
+
+[cached, state_args] = same_bram_delay_state(blk, exact_bram_timing, 'defaults', defaults, varargin{:});
+if cached, return, end
+set_param(blk, 'UserData', []);
+munge_block(blk, varargin{:});
 delete_lines(blk);
 
 if (max_delay == 0),
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:}); 
+  save_state(blk, state_args{:});
   clog('exiting delay_wideband_prog_init', {log_group, 'trace'});
   return;
 end
 
-% delay sync to compensate for delays
-% through BRAMs as well as for delay offset added
-% when using single port RAMs
-if strcmp(bram_type, 'Single Port'),
-  latency = bram_latency + 2;
-  sync_latency = latency + (bram_latency+1)*2^n_inputs_bits;
-else
-  latency = bram_latency + 1;
-  sync_latency = latency;
-end
+% The single-port offset contributes L+1 bank clocks at zero command.
+% The barrel, when present, delays the already aligned data and sync together.
+sync_latency = bram_latency + 1;
+latency = sync_latency + single_port;
 
-% sync
-reuse_block(blk, 'sync', 'built-in/Inport', 'Port', '1', 'Position', [15 218 45 232]) ;
-
-if strcmp(async, 'on'),
-  % en
-  y = 230 + (2^n_inputs_bits)*70;
-  reuse_block(blk, 'en', 'built-in/Inport', 'Port', num2str(1 + 2^n_inputs_bits), ...
-    'Position',[15 y+28 45 y+42]);
-  reuse_block(blk, 'en_delay0', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-    'Position', [565 y+21 605 y+49], 'latency', '0');
-  add_line(blk, 'en/1', 'en_delay0/1');
-  reuse_block(blk, 'en_delay1', 'xbsIndex_r4/Delay', ...
-    'Position', [705 y+21 745 y+49], 'latency', num2str(sync_latency), 'reg_retiming', 'on');
-  add_line(blk, 'en_delay0/1', 'en_delay1/1');
-  reuse_block(blk, 'dvalid', 'built-in/Outport', 'Port', num2str(1 + 2^n_inputs_bits), ...
-    'Position', [975 y+28 1005 y+42]);
-end
+reuse_block(blk, 'sync', 'built-in/Inport', 'Port', '1', 'Position', [15 218 45 232]);
 
 reuse_block(blk, 'sync_delay', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-  'Position', [705 211 745 239], 'latency', num2str(sync_latency));
+  'Position', [705 211 745 239], 'latency', sprintf('%.0f', sync_latency));
 
 reuse_block(blk, 'sync_out', 'built-in/Outport', 'Port', '1', 'Position', [975 158 1005 172]);
 add_line(blk, 'sync/1', 'sync_delay/1');
@@ -106,21 +110,21 @@ reuse_block(blk, 'bram_rd_addrs', 'xbsIndex_r4/Slice', ...
   'bit0', num2str(n_inputs_bits), ...
   'base0', 'LSB of Input');
  
-if strcmp(bram_type, 'Single Port'),
+if single_port
 
-  % When using single-port BRAMs, a delay offset must added due to limitations in the delay_bram_prog
+  % When using single-port BRAMs, a delay offset must be added due to limitations in the delay_bram_prog
 
   reuse_block(blk, 'delay_offset', 'xbsIndex_r4/Constant', ...
     'Position', [230 333 255 357], ...
-    'const', num2str((bram_latency+1)*2^n_inputs_bits), ...  
-    'arith_type', 'Unsigned', ...
-    'n_bits', num2str(ceil(log2(max_delay))), ...
+    'const', sprintf('%.0f', delay_offset), ...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+    'n_bits', num2str(ram_bits + n_inputs_bits), ...
     'bin_pt', '0', ...
     'explicit_period', 'on', ...
     'period', '1');
           
   reuse_block(blk, 'delay_adder', 'xbsIndex_r4/AddSub', ...
-    'Position', [310 266 345 319], ...
+    'en', 'off', 'Position', [310 266 345 319], ...
     'latency', '1', 'mode', 'Addition');
   add_line(blk, 'delay_offset/1', 'delay_adder/2', 'autorouting', 'on');
   add_line(blk, 'delay_adder/1', 'bram_rd_addrs/1', 'autorouting', 'on');
@@ -130,19 +134,19 @@ if strcmp(bram_type, 'Single Port'),
   
   reuse_block(blk, 'max_delay', 'xbsIndex_r4/Constant',...
     'Position', [115 230 145 250],...
-    'const', num2str((2^ram_bits * 2^n_inputs_bits)-((bram_latency+1)*2^n_inputs_bits) - 1),...
-    'arith_type', 'Unsigned',...
-    'n_bits', num2str(ceil(log2(max_delay))),...
+    'const', sprintf('%.0f', delay_cap),...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned',...
+    'n_bits', num2str(ram_bits + n_inputs_bits),...
     'bin_pt', '0',...
     'explicit_period', 'on',...
     'period', '1');
 
   reuse_block(blk, 'max_delay_chk', 'xbsIndex_r4/Relational', ...
-    'latency', '1', 'Position', [185 234 225 276], 'mode', 'a<=b');
+    'latency', '0', 'Position', [185 234 225 276], 'mode', 'a<=b');
   add_line(blk, 'delay_reg/1', 'max_delay_chk/1', 'autorouting', 'on');
   add_line(blk, 'max_delay/1', 'max_delay_chk/2', 'autorouting', 'on');
    
-  reuse_block (blk,'mux_delay','xbsIndex_r4/Mux', 'Position', [250 245 275 315], 'inputs', '2');
+  reuse_block (blk,'mux_delay','xbsIndex_r4/Mux', 'Position', [250 245 275 315], 'inputs', '2', 'latency', '0');
   add_line(blk, 'mux_delay/1', 'delay_adder/1', 'autorouting', 'on');
   add_line(blk, 'max_delay_chk/1', 'mux_delay/1', 'autorouting', 'on');
   add_line(blk, 'max_delay/1', 'mux_delay/2', 'autorouting', 'on');
@@ -155,14 +159,9 @@ end
 if n_inputs_bits > 0, 
   reuse_block(blk, 'barrel_switcher', 'casper_library_reorder/barrel_switcher', ...
     'async', async, 'n_inputs', num2str(n_inputs_bits), ...
-    'Position', [825 127 910 127+(62*(2+2^n_inputs_bits))]);
+    'Position', [825 127 910 127+(62*(2+n_inputs))]);
   add_line(blk, 'sync_delay/1', 'barrel_switcher/2');
   add_line(blk, 'barrel_switcher/1', 'sync_out/1');
-
-  if strcmp(async, 'on'),
-    add_line(blk, 'en_delay1/1', ['barrel_switcher/', num2str(3 + 2^n_inputs_bits)]);
-    add_line(blk, ['barrel_switcher/', num2str(2 + 2^n_inputs_bits)], 'dvalid/1');
-  end
 
   %slice out amount of rotation in barrel shifter from delay value
   reuse_block(blk, 'shift_sel', 'xbsIndex_r4/Slice', ...
@@ -171,57 +170,72 @@ if n_inputs_bits > 0,
     'bit0', '0', 'base0', 'LSB of Input', ...
     'Position', [190 153 220 177]);
   
-  if strcmp(bram_type, 'Single Port')
+  if single_port
     add_line(blk, 'delay_adder/1', 'shift_sel/1', 'autorouting', 'on');
   else
     add_line(blk, 'delay_reg/1', 'shift_sel/1');
   end
 
   %delay shift value to match delay latency through delay brams
-  reuse_block(blk, 'delay_sel', 'xbsIndex_r4/Delay', 'latency', num2str(latency), ...
+  reuse_block(blk, 'delay_sel', 'xbsIndex_r4/Delay', 'latency', sprintf('%.0f', latency), ...
     'reg_retiming', 'on', 'Position', [705 152 745 178]);
   add_line(blk, 'shift_sel/1', 'delay_sel/1');
   add_line(blk, 'delay_sel/1', 'barrel_switcher/1');
 
-  y = 230;
-  for n=0:((2^n_inputs_bits)-1),
-    name = ['data_out', num2str(n)];
-    reuse_block(blk, name, 'built-in/Outport', 'Port', num2str(n+2), 'Position', [975 y+3 1005 y+17]); 
-    add_line(blk, ['barrel_switcher/', num2str((2^n_inputs_bits)-n+1)], [name,'/1']);  
-    y=y+70;
-  end
+else
+  add_line(blk, 'sync_delay/1', 'sync_out/1');
+end
 
-  y = 260;
-  for n=0:(2^n_inputs_bits)-1,
-    in_name = ['data_in', num2str(n)];
-    reuse_block(blk, in_name, 'built-in/Inport', 'Port', num2str(n+4), 'Position', [570 y+8 600 y+22]) ;        
+if asynchronous
+  y = 230 + n_inputs*70;
+  reuse_block(blk, 'en_delay0', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
+    'Position', [565 y+21 605 y+49], 'latency', '0');
+  reuse_block(blk, 'en_delay1', 'xbsIndex_r4/Delay', ...
+    'Position', [705 y+21 745 y+49], 'latency', sprintf('%.0f', sync_latency), 'reg_retiming', 'on');
+  add_line(blk, 'en_delay0/1', 'en_delay1/1');
+end
+
+for n=0:n_inputs-1
+    y = 260 + 60*n;
+    in_name = sprintf('data_in%d', n);
+    out_name = sprintf('data_out%d', n);
+    reuse_block(blk, in_name, 'built-in/Inport', 'Port', num2str(n+4), 'Position', [570 y+8 600 y+22]);
+    out_y = 230 + 70*n;
+    reuse_block(blk, out_name, 'built-in/Outport', 'Port', num2str(n+2), ...
+      'Position', [975 out_y+3 1005 out_y+17]);
 
     % delay brams
-    if strcmp(bram_type, 'Single Port'),
+    if single_port
       delay_name = ['delay_sp', num2str(n)];
       reuse_block(blk, delay_name, 'casper_library_delays/delay_bram_prog', ...
         'Position', [705 y+5 745 y+45], ...
         'MaxDelay', num2str(ram_bits), ...
-        'bram_latency', num2str(bram_latency));
+        'bram_latency', sprintf('%.0f', bram_latency));
     else
       delay_name = ['delay_dp', num2str(n)];
       reuse_block(blk, delay_name, 'casper_library_delays/delay_bram_prog_dp', ...
         'Position',[705 y+5 745 y+45], ...
         'ram_bits', num2str(ram_bits), 'async', async, ...
-        'bram_latency', num2str(bram_latency));
+        'bram_latency', sprintf('%.0f', bram_latency));
     end
     add_line(blk, [in_name, '/1'], [delay_name, '/1']); 
-    add_line(blk, [delay_name, '/1'], ['barrel_switcher/', num2str((2^n_inputs_bits)-n+2)]); 
+    if n_inputs_bits > 0
+      add_line(blk, [delay_name, '/1'], ['barrel_switcher/', num2str(n_inputs-n+2)]);
+      add_line(blk, ['barrel_switcher/', num2str(n_inputs-n+1)], [out_name, '/1']);
+    else
+      add_line(blk, [delay_name, '/1'], [out_name, '/1']);
+    end
 
-    if strcmp(async, 'on'), add_line(blk, 'en_delay0/1', [delay_name, '/3']); 
+    if asynchronous
+      add_line(blk, 'en_delay0/1', [delay_name, '/3']);
     end
  
     if n > 0, 
       name = ['Constant', num2str(n)];
       reuse_block(blk, name, 'xbsIndex_r4/Constant',...
         'Position', [295 y+41 310 y+59],...
-        'const', num2str(2^n_inputs_bits-1-n),...
-        'arith_type', 'Unsigned',...
+        'const', sprintf('%.0f', n_inputs-1-n),...
+        'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned',...
         'n_bits', num2str(n_inputs_bits),...
         'bin_pt', '0',...
         'explicit_period', 'on',...
@@ -237,12 +251,12 @@ if n_inputs_bits > 0,
       name = ['Convert', num2str(n)];
       reuse_block(blk, name, 'xbsIndex_r4/Convert', ...
         'Position', [420 y+35 450 y+55], ...
-        'arith_type', 'Unsigned', 'n_bits', '1', 'bin_pt', '0', 'latency', '1');
+        'arith_type', 'Unsigned', 'n_bits', '1', 'bin_pt', '0', 'latency', '0');
       add_line(blk, ['Relational', num2str(n), '/1'], ['Convert', num2str(n), '/1']);
 
       add_name = ['AddSub', num2str(n)];
       reuse_block(blk, add_name, 'xbsIndex_r4/AddSub', ...
-        'Position', [515 y+17 550 y+53], ...
+        'en', 'off', 'Position', [515 y+17 550 y+53], ...
         'mode', 'Addition', 'arith_type', 'Unsigned', ...
         'n_bits', num2str(ram_bits), ...
         'bin_pt', '0', 'quantization', 'Truncate', ...
@@ -254,19 +268,24 @@ if n_inputs_bits > 0,
       add_line(blk, 'bram_rd_addrs/1', [delay_name, '/2']);
     end %if
 
-    y=y+60;
-  end %for       
-else,
-  if strcmp(bram_type, 'Single Port'), add_line(blk, 'delay_sp/1', 'data_out0/1');
-  else, add_line(blk, 'delay_dp/1', 'data_out0/1');
-  end
-  add_line(blk, 'sync_delay/1', 'sync_out/1');
-  
-  if strcmp(async, 'on'), add_line(blk, 'en_delay/1', 'dvalid/1');
+end
+
+if asynchronous
+  y = 230 + n_inputs*70;
+  reuse_block(blk, 'en', 'built-in/Inport', 'Port', num2str(n_inputs+4), ...
+    'Position', [15 y+28 45 y+42]);
+  reuse_block(blk, 'dvalid', 'built-in/Outport', 'Port', num2str(n_inputs+2), ...
+    'Position', [975 y+28 1005 y+42]);
+  add_line(blk, 'en/1', 'en_delay0/1');
+  if n_inputs_bits > 0
+    add_line(blk, 'en_delay1/1', ['barrel_switcher/', num2str(n_inputs+3)]);
+    add_line(blk, ['barrel_switcher/', num2str(n_inputs+2)], 'dvalid/1');
+  else
+    add_line(blk, 'en_delay1/1', 'dvalid/1');
   end
 end
 
 clean_blocks(blk);
  
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting delay_wideband_prog_init', {log_group, 'trace'}); 

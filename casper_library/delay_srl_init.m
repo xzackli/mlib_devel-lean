@@ -28,16 +28,22 @@ function delay_srl_init(blk, varargin)
   defaults = { ...
     'DelayLen', 1, ...
     'async', 'off', ...
+    'block_version', 1, ...
   };
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
   check_mask_type(blk, 'delay_srl');
-  munge_block(blk, varargin{:});
 
   % Retrieve values from mask fields.
   DelayLen = get_var('DelayLen', 'defaults', defaults, varargin{:});
   async = get_var('async', 'defaults', defaults, varargin{:});
 
+  % Keep positive configurations within the signed 32-bit latency range.
+  if islogical(DelayLen), DelayLen = double(DelayLen); end
+  validateattributes(DelayLen, {'numeric'}, {'scalar', 'real', 'finite', 'integer', '<=', double(intmax('int32'))}, mfilename, 'DelayLen');
+  DelayLen = double(DelayLen);
+  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  munge_block(blk, varargin{:});
+  set_param(blk, 'UserData', []);
   delete_lines(blk);
 
   %default setup for library
@@ -56,18 +62,17 @@ function delay_srl_init(blk, varargin)
       srl_delay = 0;
   end
 
-  if strcmp(async, 'on'),
-    reuse_block(blk, 'en', 'built-in/Inport', 'Port', '1', 'Position', [25 92 55 108]);
-  
-    %terminate if no delay
-    if ~(DelayLen > 0), 
+  reuse_block(blk, 'in', 'built-in/Inport', 'Port', '1', 'Position', [25 38 55 52]);
+  prev_blk = 'in';
+
+  if strcmp(async, 'on')
+    reuse_block(blk, 'en', 'built-in/Inport', 'Port', '2', 'Position', [25 92 55 108]);
+
+    if DelayLen == 0
       reuse_block(blk, 'arnold', 'built-in/Terminator', 'Position', [80 90 100 110]);
       add_line(blk, 'en/1', 'arnold/1');
     end
   end
-
-  reuse_block(blk, 'in', 'built-in/Inport', 'Port', '1', 'Position', [25 38 55 52]);
-  prev_blk = 'in';  
 
   if ff_delay > 0,
     reuse_block(blk, 'delay_ff', 'xbsIndex_r4/Delay', ...
@@ -81,7 +86,7 @@ function delay_srl_init(blk, varargin)
 
   if srl_delay > 0,
     reuse_block(blk, 'delay_sr', 'xbsIndex_r4/Delay', ...
-      'en', async, 'latency', num2str(srl_delay), 'reg_retiming', 'on', ...
+      'en', async, 'latency', sprintf('%d', srl_delay), 'reg_retiming', 'on', ...
       'Position', [150 22 195 68]);
     add_line(blk, [prev_blk,'/1'], 'delay_sr/1');
     prev_blk = 'delay_sr';

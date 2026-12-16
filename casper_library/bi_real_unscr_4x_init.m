@@ -62,11 +62,14 @@ defaults = { ...
     'bram_delays', 'off', ...
     'dsp48_adders', 'off', ...
     'async', 'off', ...
+    'block_version', 5, ...
 };
 state_args = {'defaults', defaults, 'draw_version', 4, 'vmc_parameter_version', 1, varargin{:}};
 
 % Verify that this is the right mask for the block.
 check_mask_type(blk, 'bi_real_unscr_4x');
+redraw = begin_delay_redraw(get_param(blk, 'Handle'));
+if isempty(redraw), return, end
 
 % Retrieve values from mask fields.
 n_inputs        = get_var('n_inputs', 'defaults', defaults, varargin{:});
@@ -86,7 +89,9 @@ dsp48_adders    = get_var('dsp48_adders', 'defaults', defaults, varargin{:});
 async           = get_var('async', 'defaults', defaults, varargin{:});
 
 if FFTSize == 0 || n_inputs == 0,
-  if same_state(blk, state_args{:}), return; end
+  if same_state(blk, state_args{:}) && ~fft_bram_rollback_pending(blk), return; end
+  repair_pending_delays(blk);
+  set_param(blk, 'UserData', []);
   munge_block(blk, varargin{:});
   delete_lines(blk);
   clean_blocks(blk);
@@ -96,20 +101,24 @@ end
 
 FFTSize = positive_dimension(FFTSize, mfilename, 'FFTSize');
 n_inputs = double(n_inputs);
-frame_delay = 2^(FFTSize-1);
-[address_count, bram_latency] = delay_bram_address_count(frame_delay, bram_latency);
+delay_depth = 2^(FFTSize-1);
+[address_count, bram_latency] = delay_bram_address_count(delay_depth, bram_latency);
+requested_bram = strcmp(bram_delays, 'on');
 delay_src = 'delay_srl';
-delay_params = {'DelayLen', num2str(frame_delay), 'async', async};
-if strcmp(bram_delays, 'on') || frame_delay > 52
+if requested_bram || delay_depth > 52
+  % Both children inherit the parent latency. Automatic placement can
+  % fall back to SRLs, but a forced BRAM must fit the address ring.
+  if requested_bram
+    validate_delay_bram(delay_depth, bram_latency);
+  else
+    validate_delay_bram(delay_depth, 1);
+  end
   if address_count > 0
     delay_src = 'delay_bram';
-    delay_params(end+1:end+2) = {'bram_latency', num2str(bram_latency)};
-  elseif strcmp(bram_delays, 'on')
-    error('bi_real_unscr_4x: BRAM requires at least one clock of latency and two ring addresses.');
   end
 end
-
-if same_state(blk, state_args{:}), return; end
+if same_state(blk, state_args{:}) && ~fft_bram_rollback_pending(blk), return; end
+repair_pending_delays(blk);
 
 [floating_point, float_en, float_type_sel, exp_width, frac_width] = ...
     fft_float_format(floating_point, float_type, exp_width, frac_width);
@@ -119,11 +128,31 @@ if floating_point
 else
   n_bits = double(n_bits);
 end
+sync_src = 'delay_srl';
+if delay_depth > 52
+  if strcmp(async, 'on'), sync_src = 'sync_delay_en';
+  else, sync_src = 'sync_delay';
+  end
+end
+
+% Only remove a saved child if its link and mask are incompatible.
+delay_names = {'sync_delay', 'delay0', 'delay1'};
+delay_sources = {sync_src, delay_src, delay_src};
+replace_delays = false(size(delay_names));
+for k = 1:numel(delay_names)
+  child = getSimulinkBlockHandle([blk, '/', delay_names{k}]);
+  if child ~= -1
+    required = {'DelayLen'};
+    if strcmp(delay_sources{k}, 'delay_srl'), required{end+1} = 'async'; end
+    replace_delays(k) = ~same_delay_source(child, delay_sources{k}) || ...
+        ~all(ismember(required, get_param(child, 'MaskNames')));
+  end
+end
 
 % Generate reorder maps.
-map_even = bit_reverse(0:frame_delay-1, FFTSize-1);
-map_odd = bit_reverse(frame_delay-1:-1:0, FFTSize-1);
-map_out = frame_delay-1:-1:0;
+map_even = bit_reverse(0:delay_depth-1, FFTSize-1);
+map_odd = bit_reverse(delay_depth-1:-1:0, FFTSize-1);
+map_out = delay_depth-1:-1:0;
 
 ms_input_latency = 0;
 ms_negate_latency = 0;
@@ -132,9 +161,22 @@ ms_negate_latency = 0;
 % Start drawing! %
 %%%%%%%%%%%%%%%%%%
 
+% Bind both BRAMs at their final paths with the target settings while the
+% original children are still wired. A saved expression can refer to either
+% child by absolute path, as well as to variables in its mask workspace.
+output_signals = {};
+if strcmp(delay_src, 'delay_bram')
+  output_signals = prepare_bram_delays(blk, delay_depth, bram_latency, async);
+  replace_delays(2:3) = false;
+end
+
 % Delete all lines.
+set_param(blk, 'UserData', []);
 munge_block(blk, varargin{:});
 delete_lines(blk);
+for k = find(replace_delays)
+  delete_block([blk, '/', delay_names{k}]);
+end
 
 %
 % Add inputs and outputs.
@@ -265,7 +307,7 @@ end
 % Add mux control logic.
 %
 
-reuse_block(blk, 'count', 'xbsIndex_r4/Counter', ...
+count_args = { ...
     'Position', [235 61 265 94], ...
     'cnt_type', 'Free Running', ...
     'cnt_to', 'Inf', ...
@@ -278,15 +320,21 @@ reuse_block(blk, 'count', 'xbsIndex_r4/Counter', ...
     'load_pin', 'off', ...
     'rst', 'on', ...
     'en', async, ...
-    'explicit_period', 'Explicit', ...
-    'period', '1', ...
     'use_behavioral_HDL', 'on', ...
-    'implementation', 'Fabric');...
+    'implementation', 'Fabric'};
+period_mode = xilinx_counter_explicit_period();
+if strcmp(period_mode, 'on')
+  reuse_block(blk, 'count', 'xbsIndex_r4/Counter', count_args{:}, ...
+      'explicit_period', 'on', 'period', '1');
+else
+  reuse_block(blk, 'count', 'xbsIndex_r4/Counter', count_args{:}, ...
+      'explicit_period', period_mode, 'period', '1');
+end
 
 reuse_block(blk, 'c0', 'xbsIndex_r4/Constant', ...
     'Position', [235 25 265 45], ...
-    'arith_type', 'Unsigned', ...
-    'const', num2str(frame_delay), ...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+    'const', num2str(delay_depth), ...
     'n_bits', 'double(FFTSize)', ...
     'bin_pt', '0', ...
     'explicit_period', 'on', ...
@@ -303,7 +351,7 @@ add_line(blk, 'count/1', 'r0/2');
 
 reuse_block(blk, 'c1', 'xbsIndex_r4/Constant', ...
     'Position', [235 110 265 130], ...
-    'arith_type', 'Unsigned', ...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
     'const', '0', ...
     'n_bits', 'double(FFTSize)', ...
     'bin_pt', '0', ...
@@ -408,21 +456,17 @@ add_line(blk, 'd0/1', 'mux3/2');
 %
 % 1 FF + 3 * (SRL16 + FF) ---> 1 + 3 * (16 + 1) = 52
 
-if (frame_delay > 52),
-  if strcmp(async, 'on'), sync_delay_src = 'sync_delay_en';
-  else, sync_delay_src = 'sync_delay';
-  end
-
-  reuse_block(blk, 'sync_delay', ['casper_library_delays/',sync_delay_src], ...
+if delay_depth > 52
+  place_delay(blk, 'sync_delay', ['casper_library_delays/', sync_src], ...
         'Position', [705 53 740 117], ...
         'LinkStatus', 'inactive', ...
-        'DelayLen', num2str(frame_delay));
+        'DelayLen', sprintf('%.0f', delay_depth));
 
 else %use register chain
-  reuse_block(blk, 'sync_delay', 'casper_library_delays/delay_srl', ...
+  place_delay(blk, 'sync_delay', ['casper_library_delays/', sync_src], ...
       'Position', [705 53 740 117], ...
       'async', async, ...
-      'DelayLen', num2str(frame_delay));
+      'DelayLen', sprintf('%.0f', delay_depth));
 end
 add_line(blk, 'd2/1', 'sync_delay/1');
 
@@ -516,10 +560,13 @@ end %if
 % Add delay blocks.
 %
 
-reuse_block(blk, 'delay0', ['casper_library_delays/',delay_src], 'NamePlacement', 'alternate', ...
-  'Position', [705 171 740 229], delay_params{:});
-reuse_block(blk, 'delay1', ['casper_library_delays/',delay_src], ...
-  'Position', [705 232 740 288], delay_params{:});
+if strcmp(delay_src, 'delay_srl')
+  params = {'DelayLen', sprintf('%.0f', delay_depth), 'async', async};
+  place_delay(blk, 'delay0', 'casper_library_delays/delay_srl', ...
+      'NamePlacement', 'alternate', 'Position', [705 171 740 229], params{:});
+  place_delay(blk, 'delay1', 'casper_library_delays/delay_srl', ...
+      'Position', [705 232 740 288], params{:});
+end
 
 if strcmp(async, 'on'),
   add_line(blk, 'dd0/1', 'delay0/1');
@@ -655,6 +702,298 @@ clean_blocks(blk);
 % Finish drawing! %
 %%%%%%%%%%%%%%%%%%%
 
+% Signal names and test points belong to the producer at its final fan-out.
+for k = find(~cellfun(@isempty, output_signals))
+  ports = get_param(sprintf('%s/delay%d', blk, k-1), 'PortHandles');
+  restore = output_signals{k};
+  restore(ports.Outport(1));
+end
+
 % Save block state to stop repeated init script runs.
 save_state(blk, state_args{:});
+end
 
+function place_delay(parent, name, source, varargin)
+% Preflight has already removed any block that did not match this source.
+path = [parent, '/', name];
+if getSimulinkBlockHandle(path) == -1
+  add_block(source, path, varargin{:});
+else
+  set_param(path, varargin{:});
+end
+end
+
+function match = same_delay_source(child, backend)
+source = ['casper_library_delays/', backend];
+reference = casper_library_forwarding_table(get_param(child, 'ReferenceBlock'));
+ancestor = casper_library_forwarding_table(get_param(child, 'AncestorBlock'));
+match = strcmp(source, inactive_casper_source(child, ancestor, reference));
+if ~match, return, end
+type = get_param(child, 'MaskType');
+if isempty(type) && strcmp(get_param(child, 'StaticLinkStatus'), 'unresolved')
+  type = unresolved_casper_mask(child);
+  match = isempty(type) || strcmp(type, backend);
+else
+  match = strcmp(type, backend);
+end
+end
+
+function output_signals = prepare_bram_delays(blk, depth, requested_latency, async)
+source = 'casper_library_delays/delay_bram';
+load_system('casper_library_delays');
+names = {'delay0', 'delay1'};
+paths = strcat([blk '/'], names);
+original = [-1 -1];
+backup = cell(size(paths));
+expressions = cell(size(paths));
+previous_latency = cell(size(paths));
+previous_depth = cell(size(paths));
+previous_link = cell(size(paths));
+dsp = cell(size(paths));
+output_signals = cell(size(paths));
+replace = true(size(paths));
+for k = 1:2
+  child = getSimulinkBlockHandle(paths{k});
+  mask_names = {};
+  expressions{k} = get_param(source, 'bram_latency');
+  dsp{k} = get_param(source, 'use_dsp48');
+  if child ~= -1 && same_delay_source(child, 'delay_bram')
+    ports = get_param(child, 'PortHandles');
+    if ~isempty(ports.Outport)
+      output_signals{k} = saved_output_signal(ports.Outport(1));
+    end
+    mask_names = get_param(child, 'MaskNames');
+    % An unreadable saved override must stop before any original is renamed.
+    [~, saved_names, saved_values, readable] = unresolved_casper_mask(child);
+    if strcmp(get_param(child, 'StaticLinkStatus'), 'unresolved') && ~readable && ...
+        ~all(ismember({'bram_latency', 'use_dsp48'}, mask_names))
+      error('casper:unreadableInstanceData', 'Cannot read saved mask parameters for %s.', getfullname(child));
+    end
+    if ismember('bram_latency', mask_names)
+      expressions{k} = get_param(child, 'bram_latency');
+    elseif ismember('bram_latency', saved_names)
+      expressions{k} = saved_values{find(strcmp(saved_names, 'bram_latency'), 1)};
+    elseif isfield(get_param(child, 'ObjectParameters'), 'bram_latency')
+      expressions{k} = get_param(child, 'bram_latency');
+    end
+    if ismember('use_dsp48', mask_names)
+      dsp{k} = get_param(child, 'use_dsp48');
+    elseif ismember('use_dsp48', saved_names)
+      dsp{k} = saved_values{find(strcmp(saved_names, 'use_dsp48'), 1)};
+    elseif isfield(get_param(child, 'ObjectParameters'), 'use_dsp48')
+      dsp{k} = get_param(child, 'use_dsp48');
+    end
+  end
+  previous_latency{k} = expressions{k};
+  expressions{k} = sprintf('%.0f', requested_latency);
+  if all(ismember({'DelayLen', 'bram_latency', 'async', 'use_dsp48'}, mask_names)) && ...
+      ~strcmp(get_param(child, 'StaticLinkStatus'), 'unresolved')
+    previous_depth{k} = get_param(child, 'DelayLen');
+    replace(k) = ~strcmp(get_param(child, 'async'), async);
+  end
+  backup{k} = [names{k}, ' (original)'];
+  while getSimulinkBlockHandle([blk '/' backup{k}]) ~= -1
+    backup{k} = [backup{k} '_'];
+  end
+end
+
+% Keep the old blocks and parent lines until the final expression bindings
+% agree with both drawings. Compatible children stay at their original paths.
+renamed = false(1, 2);
+adding = false(1, 2);
+edited = false(1, 2);
+% A fresh linked FFT cannot accept child edits until its link is disabled.
+linked = strcmp(get_param(blk, 'StaticLinkStatus'), 'resolved');
+if linked, set_param(blk, 'LinkStatus', 'inactive'); end
+try
+  for k = 1:2, original(k) = getSimulinkBlockHandle(paths{k}); end
+  while true
+    for k = find(replace)
+      if original(k) ~= -1
+        set_param(original(k), 'Name', backup{k});
+        renamed(k) = true;
+      end
+      adding(k) = true;
+      add_block(source, paths{k}, 'Position', [0 0 0 0], ...
+          'DelayLen', sprintf('%.0f', depth), 'async', async, ...
+          'bram_latency', '1', 'use_dsp48', dsp{k});
+      if is_library_block(blk) && strcmp(get_param(paths{k}, 'StaticLinkStatus'), 'resolved')
+        set_param(paths{k}, 'LinkStatus', 'inactive');
+      end
+    end
+    for k = find(replace)
+      if k == 1
+        set_param(paths{k}, 'NamePlacement', 'alternate', 'Position', [705 171 740 229]);
+      else
+        set_param(paths{k}, 'Position', [705 232 740 288]);
+      end
+      set_param(paths{k}, 'bram_latency', expressions{k});
+    end
+    % Bind at the final paths, including dependencies on the other child.
+    depths = zeros(1, 2);
+    latencies = zeros(1, 2);
+    replace(:) = false;
+    for k = 1:2
+      try
+        [depths(k), latencies(k)] = bound_timing(paths{k}, async);
+        if (adding(k) || edited(k)) && depths(k) ~= depth
+          error('casper:fftDelayBinding', 'BRAM depth changed while drawing %s.', paths{k});
+        end
+      catch binding
+        if adding(k), rethrow(binding); end
+        if pending_bram_rollback(paths{k}), rethrow(binding); end
+        % A damaged original mask may fail to bind a valid expression.
+        % Try it once on the canonical mask, under the same rollback guard.
+        replace(k) = true;
+      end
+    end
+    resize = false(size(paths));
+    for k = find(~adding & ~replace)
+      [matches, reconfigure] = delay_bram_graph(paths{k}, depths(k), latencies(k), dsp{k}, async, true);
+      resize(k) = ~isempty(reconfigure);
+      replace(k) = ~matches && ~resize(k);
+    end
+    % Rebind intact children in place, then recheck both bindings and graphs.
+    rebind = ~adding & ~replace & ~edited & (depths ~= depth | ~strcmp(previous_latency, expressions));
+    for k = find(rebind)
+      depth_expression = previous_depth{k};
+      if depths(k) ~= depth, depth_expression = sprintf('%.0f', depth); end
+      disable_link = is_library_block(blk) && strcmp(get_param(original(k), 'StaticLinkStatus'), 'resolved');
+      if disable_link, previous_link{k} = bram_link_snapshot(original(k)); end
+      edited(k) = true;
+      if disable_link, set_param(original(k), 'LinkStatus', 'inactive'); end
+      set_param(original(k), 'DelayLen', depth_expression, 'bram_latency', expressions{k});
+    end
+    if ~any(replace | rebind), break, end
+  end
+  % A deferred mask callback can leave the old dimensions or registers in
+  % place. Let the child initializer apply the verified edits before rewiring.
+  for k = find(adding | resize)
+    if adding(k)
+      resize(k) = ~delay_bram_graph(paths{k}, depth, latencies(k), dsp{k}, async, true);
+    end
+    data = get_param(paths{k}, 'UserData');
+    if ~(isstruct(data) && isscalar(data) && isfield(data, 'rollback_pending'))
+      if resize(k), set_param(paths{k}, 'UserData', []); end
+    end
+    delay_bram_init(paths{k}, 'DelayLen', depth, 'bram_latency', latencies(k), ...
+        'use_dsp48', dsp{k}, 'async', async);
+  end
+  for k = 1:2
+    [final_depth, final_latency] = bound_timing(paths{k}, async);
+    if final_depth ~= depth || final_latency ~= latencies(k) || ...
+        latencies(k) ~= requested_latency
+      error('casper:fftDelayBinding', 'BRAM timing changed while drawing %s.', paths{k});
+    end
+    if (adding(k) || resize(k)) && ~delay_bram_graph(paths{k}, final_depth, final_latency, dsp{k}, async, true)
+      [~, ~, mismatch] = delay_bram_graph(paths{k}, final_depth, final_latency, dsp{k}, async, true);
+      error('casper:fftDelayBinding', 'BRAM drawing does not match its final settings at %s (%s).', paths{k}, mismatch);
+    end
+  end
+catch failure
+  for k = find(adding)
+    child = getSimulinkBlockHandle(paths{k});
+    if child ~= -1 && child ~= original(k), delete_block(child); end
+  end
+  for k = find(renamed)
+    set_param(original(k), 'Name', names{k});
+  end
+  restored = edited;
+  for k = find(edited)
+    try
+      set_param(original(k), 'DelayLen', previous_depth{k}, 'bram_latency', previous_latency{k});
+      if ~isempty(previous_link{k})
+        restore_bram_mask_values(original(k), previous_link{k});
+      end
+    catch recovery
+      restored(k) = false;
+      failure = addCause(failure, recovery);
+    end
+  end
+  % Restore deferred child drawings after both original expressions are back.
+  for k = find(restored)
+    try
+      [old_depth, old_latency] = bound_timing(paths{k}, async);
+      delay_bram_init(paths{k}, 'DelayLen', old_depth, 'bram_latency', old_latency, ...
+          'use_dsp48', dsp{k}, 'async', async);
+      if ~isempty(previous_link{k})
+        set_param(original(k), 'LinkStatus', 'restore');
+        restore_bram_mask_values(original(k), previous_link{k});
+        if ~isequal(bram_link_snapshot(original(k)), previous_link{k})
+          error('casper:fftDelayBinding', 'Could not restore the original BRAM link and overrides at %s.', paths{k});
+        end
+      end
+    catch recovery
+      restored(k) = false;
+      failure = addCause(failure, recovery);
+    end
+  end
+  if linked && isequal(restored, edited)
+    try
+      set_param(blk, 'LinkStatus', 'restore');
+    catch recovery
+      failure = addCause(failure, recovery);
+    end
+  end
+  rethrow(failure);
+end
+for k = find(renamed)
+  delete_block(original(k));
+end
+end
+
+function snapshot = bram_link_snapshot(child)
+fields = {'LinkStatus', 'StaticLinkStatus', 'ReferenceBlock', 'AncestorBlock', 'MaskNames', 'MaskValues'};
+values = cellfun(@(field) get_param(child, field), fields, 'UniformOutput', false);
+snapshot = cell2struct(values, fields, 2);
+end
+
+function restore_bram_mask_values(child, snapshot)
+current_values = get_param(child, 'MaskValues');
+changed = find(~strcmp(snapshot.MaskValues(:), current_values(:)));
+for index = changed(:).'
+  set_param(child, snapshot.MaskNames{index}, snapshot.MaskValues{index});
+end
+end
+
+function pending = pending_bram_rollback(child)
+data = get_param(child, 'UserData');
+pending = isstruct(data) && isscalar(data) && isfield(data, 'rollback_pending');
+end
+
+function pending = fft_bram_rollback_pending(blk)
+pending = false;
+for name = {'delay0', 'delay1'}
+  child = getSimulinkBlockHandle([blk '/' name{1}]);
+  if child ~= -1 && pending_bram_rollback(child)
+    pending = true;
+    return
+  end
+end
+end
+
+function repair_pending_delays(blk)
+for name = {'delay0', 'delay1'}
+  child = getSimulinkBlockHandle([blk '/' name{1}]);
+  if child ~= -1 && pending_bram_rollback(child), repair_bram_before_replacement(child); end
+end
+end
+
+function repair_bram_before_replacement(child)
+path = getfullname(child);
+async = get_param(child, 'async');
+[depth, latency] = bound_timing(path, async);
+[~, repair] = delay_bram_graph(path, depth, latency, get_param(child, 'use_dsp48'), async, true);
+if ~isempty(repair), repair(); end
+if pending_bram_rollback(child)
+  error('casper:bramGeometryRecovery', 'Cannot replace %s with pending BRAM geometry recovery.', path);
+end
+end
+
+function [depth, latency] = bound_timing(child, async)
+[depth, latency] = validate_delay_bram(mask_workspace_value(child, 'DelayLen'), ...
+    mask_workspace_value(child, 'bram_latency'));
+if depth == 0 || ~strcmp(get_param(child, 'async'), async)
+  error('casper:fftDelayBinding', 'Expected an active BRAM with async=%s at %s.', async, child);
+end
+end

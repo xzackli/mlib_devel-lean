@@ -22,6 +22,9 @@
 
 function forty_gbe_mask(blk)
 
+redraw = begin_delay_redraw(get_param(blk, 'Handle'));
+if isempty(redraw), return, end
+
     function add_line_s(sys, srcprt, dstprt)
         try
             add_line(sys, srcprt, dstprt);
@@ -48,6 +51,17 @@ function forty_gbe_mask(blk)
 
 cursys = blk;
 set_param(cursys, 'LinkStatus', 'inactive');
+% The latency determines how many registers the child subsystem draws.
+% Use the same mask metadata property as munge_block during initialization.
+index = find(strcmp(get_param(cursys, 'MaskNames'), 'input_pipeline_delay'), 1);
+if ~isempty(index)
+    tunable = get_param(cursys, 'MaskTunableValueString');
+    [first, last] = regexp(tunable, 'on|off');
+    if strcmp(tunable(first(index):last(index)), 'on')
+        set_param(cursys, 'MaskTunableValueString', ...
+            [tunable(1:first(index)-1) 'off' tunable(last(index)+1:end)]);
+    end
+end
 
 % rename gateways
 gwi_name = 'Gateway In Block';
@@ -226,6 +240,7 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
             'Position', [xpos-100, ypos, xpos, ypos+45]);
         set_param([sys, '/', errchk_name], 'LinkStatus', 'inactive');
         reuse_block(sys, nobad_name, 'xbsIndex_r4/Constant', ...
+            'gui_display_data_type', 'Boolean', 'n_bits', '1', 'bin_pt', '0', ...
             'arith_type', 'Boolean', 'const', '0', 'explicit_period', 'on', 'period', '1', ...
             'Position', [xpos-150 ypos+30 xpos-130 ypos+45]);
         reuse_block(sys, ctr_name, 'xbsIndex_r4/Counter', ...
