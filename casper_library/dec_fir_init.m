@@ -63,17 +63,16 @@ defaults = {'n_inputs', 1, 'n_bits', 8, 'n_bits_bp', 7, ...
 
 check_mask_type(blk, 'dec_fir');
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-clog('dec_fir_init post same_state', 'trace');
-
-munge_block(blk, varargin{:});
 n_inputs = get_var('n_inputs','defaults', defaults, varargin{:});
+validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'n_inputs');
+n_inputs = double(n_inputs);
 coeff = get_var('coeff', 'defaults', defaults, varargin{:});
-n_bits = get_var('n_bits', 'defaults', defaults, varargin{:});
+n_bits = double(get_var('n_bits', 'defaults', defaults, varargin{:}));
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
-add_latency = get_var('add_latency', 'defaults', defaults, varargin{:});
-mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
-conv_latency = get_var('conv_latency', 'defaults', defaults, varargin{:});
+add_latency = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+mult_latency = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+conv_latency = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
 coeff_bit_width = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
 coeff_bin_pt = get_var('coeff_bin_pt', 'defaults', defaults, varargin{:}); 
 absorb_adders = get_var('absorb_adders', 'defaults', defaults, varargin{:});
@@ -93,25 +92,33 @@ catch err_inf,
     n_bits_bp = n_bits - 1;
 end
 
+if n_inputs ~= 0
+    validateattributes(coeff_bit_width, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+        mfilename, 'coeff_bit_width');
+    validateattributes(coeff, {'numeric', 'logical'}, {'real'}, mfilename, 'coeff');
+    fir_coeff_words(coeff, coeff_bit_width, coeff_bin_pt);
+    if ~isvector(coeff) || isempty(coeff)
+        error('The FIR coefficients must be a nonempty vector.');
+    end
+    coeff = coeff(:).';
+    if mod(length(coeff), n_inputs) ~= 0
+        error('The number of coefficients (%d) must be a multiple of the number of inputs (%d).', ...
+            length(coeff), n_inputs);
+    end
+end
+[match, state_args] = fir_same_state(blk, coeff, n_inputs ~= 0, ...
+    'defaults', defaults, 'fir_draw_version', 4, varargin{:});
+if match, return, end
+munge_block(blk, varargin{:});
+
 %default library state
 if n_inputs == 0,
   delete_lines(blk);
   clean_blocks(blk);
   set_param(blk,'AttributesFormatString','');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting dec_fir_init', 'trace');
   return;
-end
-
-% round coefficients to make sure rounding error doesn't prevent us from
-% detecting symmetric coefficients
-coeff_round = round(coeff * 1e16) * 1e-16;
-
-% check that the number of inputs and coefficients are compatible
-if mod(length(coeff) / n_inputs, 1) ~= 0,
-    error_string = sprintf('The number of coefficients (%d) must be integer multiples of the number of inputs (%d).', length(coeff), n_inputs);
-    clog(error_string, 'error');
-    errordlg(error_string);
 end
 
 num_fir_col = length(coeff) / n_inputs;
@@ -119,7 +126,7 @@ coeff_sym = 0;
 fir_col_type = 'fir_col';
 
 if mod(length(coeff),2) == 0 && mod(num_fir_col, 2)==0 
-  if coeff_round(1:length(coeff)/2) == coeff_round(length(coeff):-1:length(coeff)/2+1),
+  if isequal(coeff(1:length(coeff)/2), coeff(length(coeff):-1:length(coeff)/2+1))
     num_fir_col = num_fir_col / 2;
     fir_col_type = 'fir_dbl_col';
     coeff_sym = 1;
@@ -146,6 +153,14 @@ else
   first_stage_hdl_external = 'off';
 end
 
+% Inactive linked trees can still have the legacy latency-only mask.
+sum_trees = {'real_sum', 'imag_sum'};
+for tree = 1:numel(sum_trees)
+    tree_handle = getSimulinkBlockHandle([blk, '/', sum_trees{tree}]);
+    if tree_handle ~= -1 && ~ismember('csp_latency', get_param(tree_handle, 'MaskNames'))
+        delete_block(tree_handle);
+    end
+end
 reuse_block(blk, 'real_sum', 'casper_library_misc/adder_tree', ...
     'Position', [200*num_fir_col+400 300 200*num_fir_col+460 num_fir_col*10+300], ...
     'n_inputs',num2str(num_fir_col),'csp_latency',num2str(add_latency), ...
@@ -160,7 +175,7 @@ for i=1:num_fir_col,
     prev_blk_name = [fir_col_type,num2str(i-1)];
     reuse_block(blk, blk_name, ['casper_library_downconverter/', fir_col_type], ...
         'Position', [200*i+200 50 200*i+300 250], 'n_inputs', num2str(n_inputs),...
-        'coeff', ['[',num2str(coeff(i*n_inputs:-1:(i-1)*n_inputs+1)),']'],...
+        'coeff', fir_coeff_string(coeff(i*n_inputs:-1:(i-1)*n_inputs+1)),...
 	'mult_latency', num2str(mult_latency), 'add_latency', num2str(add_latency), ...
 	'coeff_bit_width', num2str(coeff_bit_width), 'coeff_bin_pt', num2str(coeff_bin_pt), ...
 	'adder_imp', adder_imp, 'first_stage_hdl', absorb_adders);
@@ -217,21 +232,10 @@ else
     sync_latency = mult_latency + ceil(log2(n_inputs))*add_latency + conv_latency;
 end
 
-% if delay is greater than 17*3 then might as well use logic
-% as using more than 3 SRL16s and sync_delay uses approx 3 
-% (2 comparators, one counter) 
-
-if sync_latency > 17*3,
-  sync_delay_block = 'casper_library_delays/sync_delay';
-  parm_name = 'DelayLen';
-else 
-  sync_delay_block = 'xbsIndex_r4/Delay';
-  parm_name = 'latency';
-end
-
-reuse_block(blk, 'delay', sync_delay_block, ...
+% The old child named "delay" could be a reloadable countdown.
+reuse_block(blk, 'sync_pipeline', 'xbsIndex_r4/Delay', ...
     'Position', [60 90*n_inputs+100 90 90*n_inputs+130], ...
-    parm_name, num2str(sync_latency));
+    'en', 'off', 'latency', num2str(sync_latency));
 
 add_line(blk,'real_sum/2','shift1/1');
 add_line(blk,'imag_sum/2','shift2/1');
@@ -240,9 +244,9 @@ add_line(blk,'shift2/1','convert2/1');
 add_line(blk, 'convert1/1', 'ri_to_c/1');
 add_line(blk, 'convert2/1', 'ri_to_c/2');
 add_line(blk, 'ri_to_c/1', 'dout/1');
-add_line(blk,'sync_in/1','delay/1');
-add_line(blk,'delay/1','real_sum/1');
-add_line(blk,'delay/1','imag_sum/1');
+add_line(blk,'sync_in/1','sync_pipeline/1');
+add_line(blk,'sync_pipeline/1','real_sum/1');
+add_line(blk,'sync_pipeline/1','imag_sum/1');
 add_line(blk,'real_sum/1','sync_out/1');
 
 % backward links for symmetric coefficients
@@ -272,6 +276,6 @@ clean_blocks(blk);
 annotation=sprintf('%d taps\n%d_%d r/i', length(coeff), n_bits, n_bits_bp);
 set_param(blk,'AttributesFormatString',annotation);
 
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 
 clog('exiting dec_fir_init', 'trace');

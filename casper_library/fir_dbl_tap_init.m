@@ -28,21 +28,21 @@ function fir_dbl_tap_init(blk, varargin)
 
   defaults = {};
   check_mask_type(blk, 'fir_dbl_tap');
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  factor = get_var('factor', 'defaults', defaults, varargin{:});
+  coeff_bit_width = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
+  coeff_bin_pt = get_var('coeff_bin_pt', 'defaults', defaults, varargin{:});
+  words = fir_coeff_words(factor, coeff_bit_width, coeff_bin_pt);
+  [match, state_args] = fir_same_state(blk, factor, coeff_bit_width ~= 0, 'defaults', defaults, varargin{:});
+  if match, return, end
   munge_block(blk, varargin{:});
 
-  factor          = get_var('factor','defaults', defaults, varargin{:});
-  add_latency     = get_var('latency','defaults', defaults, varargin{:});
-  mult_latency    = get_var('latency','defaults', defaults, varargin{:});
-  coeff_bit_width = get_var('coeff_bit_width','defaults', defaults, varargin{:});
-  coeff_bin_pt    = get_var('coeff_bin_pt','defaults', defaults, varargin{:});
 
   delete_lines(blk);
 
   %default state in library
   if coeff_bit_width == 0,
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});  
+    save_state(blk, state_args{:});
     return; 
   end
 
@@ -78,13 +78,7 @@ function fir_dbl_tap_init(blk, varargin)
   set_param([blk,'/Register2'], ...
           'Position', '[315 196 360 244]');
 
-  reuse_block(blk, 'coefficient', 'xbsIndex_r4/Constant');
-  set_param([blk,'/coefficient'], ...
-          'const', 'factor', ...
-          'n_bits', 'coeff_bit_width', ...
-          'bin_pt', 'coeff_bin_pt', ...
-          'explicit_period', 'on', ...
-          'Position', '[165 354 285 386]');
+  coeff_port = fir_tap_coefficient(blk, 'coefficient', [165 354 285 386], factor, words);
 
   reuse_block(blk, 'Register3', 'xbsIndex_r4/Register');
   set_param([blk,'/Register3'], ...
@@ -171,8 +165,8 @@ function fir_dbl_tap_init(blk, varargin)
   add_line(blk,'Register0/1','a_out/1', 'autorouting', 'on');
   add_line(blk,'Register1/1','b_out/1', 'autorouting', 'on');
   add_line(blk,'Register2/1','c_out/1', 'autorouting', 'on');
-  add_line(blk,'coefficient/1','Mult0/1', 'autorouting', 'on');
-  add_line(blk,'coefficient/1','Mult1/1', 'autorouting', 'on');
+  add_line(blk, coeff_port, 'Mult0/1', 'autorouting', 'on');
+  add_line(blk, coeff_port, 'Mult1/1', 'autorouting', 'on');
   add_line(blk,'Register3/1','d_out/1', 'autorouting', 'on');
   add_line(blk,'AddSub0/1','Mult0/2', 'autorouting', 'on');
   add_line(blk,'Mult0/1','real/1', 'autorouting', 'on');
@@ -181,7 +175,7 @@ function fir_dbl_tap_init(blk, varargin)
 
   % When finished drawing blocks and lines, remove all unused blocks.
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
 
 end % fir_dbl_tap_init
 

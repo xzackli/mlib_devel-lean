@@ -53,21 +53,18 @@ defaults = {'n_inputs', 1, 'output_width', 8, 'output_bp', 7, ...
     'input_bp', 0, 'input_type', 'Unsigned'};
 
 check_mask_type(blk, 'dec_fir_async');
-if same_state(blk, 'defaults', defaults, varargin{:}),
-    clog('dec_fir_async_init same state', 'trace');
-    return;
-end
-clog('dec_fir_init post same_state', 'trace');
-munge_block(blk, varargin{:});
 
 n_inputs = get_var('n_inputs','defaults', defaults, varargin{:});
+validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'n_inputs');
+n_inputs = double(n_inputs);
 coeff = get_var('coeff', 'defaults', defaults, varargin{:});
-output_width = get_var('output_width', 'defaults', defaults, varargin{:});
-output_bp = get_var('output_bp', 'defaults', defaults, varargin{:});
+output_width = double(get_var('output_width', 'defaults', defaults, varargin{:}));
+output_bp = double(get_var('output_bp', 'defaults', defaults, varargin{:}));
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
-add_latency = get_var('add_latency', 'defaults', defaults, varargin{:});
-mult_latency = get_var('mult_latency', 'defaults', defaults, varargin{:});
-conv_latency = get_var('conv_latency', 'defaults', defaults, varargin{:});
+add_latency = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+mult_latency = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+conv_latency = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
 coeff_bit_width = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
 coeff_bin_pt = get_var('coeff_bin_pt', 'defaults', defaults, varargin{:}); 
 lshift = get_var('lshift', 'defaults', defaults, varargin{:}); 
@@ -82,26 +79,46 @@ input_type = get_var('input_type','defaults', defaults, varargin{:});
 % async_ops = true;
 % bus_input = false;
 
+if n_inputs ~= 0
+    validateattributes(coeff_bit_width, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+        mfilename, 'coeff_bit_width');
+    validateattributes(coeff, {'numeric', 'logical'}, {'real'}, mfilename, 'coeff');
+    fir_coeff_words(coeff, coeff_bit_width, coeff_bin_pt);
+    if ~isvector(coeff) || isempty(coeff)
+        error('The FIR coefficients must be a nonempty vector.');
+    end
+    coeff = coeff(:).';
+    if mod(length(coeff), n_inputs) ~= 0
+        error('The number of coefficients (%d) must be a multiple of the number of inputs (%d).', ...
+            length(coeff), n_inputs);
+    end
+end
+[match, state_args] = fir_same_state(blk, coeff, n_inputs ~= 0, ...
+    'defaults', defaults, 'fir_draw_version', 5, varargin{:});
+if match, return, end
+munge_block(blk, varargin{:});
+
 % default library state
 if n_inputs == 0,
   clog('no inputs, clearing dec_fir_async block', 'trace');
   delete_lines(blk);
   clean_blocks(blk);
   set_param(blk,'AttributesFormatString','');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting dec_fir_async_init', 'trace');
   return;
 end
 
-% round coefficients to make sure rounding error doesn't prevent us from
-% detecting symmetric coefficients
-coeff_round = round(coeff * 1e16) * 1e-16;
-
-% check that the number of inputs and coefficients are compatible
-if mod(length(coeff) / n_inputs, 1) ~= 0,
-    error_string = sprintf('The number of coefficients (%d) must be integer multiples of the number of inputs (%d).', length(coeff), n_inputs);
-    clog(error_string, 'error');
-    errordlg(error_string);
+% Accept the legacy popup spelling while passing the vendor's exact labels.
+switch lower(strtrim(regexprep(quantization, '\s+', ' ')))
+    case 'truncate'
+        quantization = 'Truncate';
+    case 'round (unbiased: +/- inf)'
+        quantization = 'Round  (unbiased: +/- Inf)';
+    case 'round (unbiased: even values)'
+        quantization = 'Round  (unbiased: Even Values)';
+    otherwise
+        error('Unsupported FIR output quantization: %s', quantization);
 end
 
 % how many tap-groups/columns do we need? are the coeffs symmetrical?
@@ -109,60 +126,39 @@ num_fir_col = length(coeff) / n_inputs;
 coeff_sym = false;
 fir_col_type = 'fir_col_async';
 if mod(length(coeff),2) == 0 && mod(num_fir_col, 2)==0 
-  if coeff_round(1:length(coeff)/2) == coeff_round(length(coeff):-1:length(coeff)/2+1),
+  if isequal(coeff(1:length(coeff)/2), coeff(length(coeff):-1:length(coeff)/2+1))
     num_fir_col = num_fir_col / 2;
     coeff_sym = true;
   end
 end
 
+% Preserve the named control ports' effective order on saved async blocks.
+dv_out = getSimulinkBlockHandle([blk, '/dv_out']);
+of_out = getSimulinkBlockHandle([blk, '/of_out']);
+valid_first = async_ops && dv_out ~= -1 && of_out ~= -1 && ...
+    strcmp(get_param(dv_out, 'Port'), '3') && strcmp(get_param(of_out, 'Port'), '4');
+
 delete_lines(blk);
 
-% sync in
-sync_latency = mult_latency + (ceil(log2(n_inputs))*add_latency) + conv_latency;
-if coeff_sym,
-    % y(n) = sum(aix(n-i)) for i=0:N. sync is thus related to x(0)
-    sync_latency = add_latency + sync_latency;
-end
-% if delay is greater than 17*3 then might as well use logic as using more than 3 SRL16s and sync_delay uses approx 3 (2 comparators, one counter) 
-% if sync_latency > 17*3,
-%     sync_delay_block = 'casper_library_delays/sync_delay';
-%     parm_name = 'DelayLen';
-% else 
-%     sync_delay_block = 'xbsIndex_r4/Delay';
-%     parm_name = 'latency';
-% end
-
-% NOTE: The above code is commented out as we need an enable for the delay
-% block. This may be added to the casper library delay block later
-% New:
-sync_delay_block = 'xbsIndex_r4/Delay';
-parm_name = 'latency';
-
-
-
-
+% Keep the frame marker in the same clock domain as the tap arithmetic.
+tap_latency = mult_latency + (ceil(log2(n_inputs)) + double(coeff_sym))*add_latency;
+dvalid_en = 'off';
 if async_ops
-   dvalid_en = 'on';    
-else
-   dvalid_en = 'off';
+    dvalid_en = 'on';
 end
 
 reuse_block(blk, 'sync_in', 'built-in/inport', ...
     'Position', [0 20 30 36], 'Port', '1');
-reuse_block(blk, 'sync_delay', sync_delay_block, ...
-    'Position', [60 8 100 48], ...
-    'en', dvalid_en, ...
-    parm_name, num2str(sync_latency));
-
-% reuse_block(blk, 'sync_goto', 'built-in/goto', ...
-%         'GotoTag', 'sync_in', 'showname', showname, ...
-%         'Position', [130, 20, 130+sizex_goto, 20+sizey_goto]);
-add_line(blk, 'sync_in/1', 'sync_delay/1');
-% add_line(blk, 'sync_delay/1', 'sync_goto/1');
-
+tap_sync = 'sync_in/1';
+if tap_latency > 0
+    reuse_block(blk, 'sync_taps', 'xbsIndex_r4/Delay', ...
+        'Position', [60 8 100 48], 'en', dvalid_en, 'latency', num2str(tap_latency));
+    add_line(blk, 'sync_in/1', 'sync_taps/1');
+    tap_sync = 'sync_taps/1';
+end
 
 % dv in
-dv_latency = sync_latency + (ceil(log2(num_fir_col))*add_latency);
+arithmetic_latency = tap_latency + ceil(log2(num_fir_col))*add_latency;
 data_port_start = 2;
 if async_ops,
     if bus_input,
@@ -172,30 +168,36 @@ if async_ops,
     end
     data_port_start = 3;
     
-    % Overwrite dv_latency: Empiricaltests showed it was equal to
-    % num_fir_col. THIS NEEDS TO BE VERIFIED!
-    dv_latency = num_fir_col;
-    
     reuse_block(blk, 'dv_in', 'built-in/inport', ...
         'Position', [0 ypos 30 ypos+16], 'Port', '2');
+    if tap_latency > 0
+        add_line(blk, 'dv_in/1', 'sync_taps/2');
+    end
+
+    convert_valid = 'dv_in/1';
+    if arithmetic_latency > 0
+        % Track pipeline fill in accepted samples. Qualify the held sum
+        % just after an enabled edge, including the last edge before a gap.
+        reuse_block(blk, 'dv_filled', 'xbsIndex_r4/Delay', ...
+            'Position', [60 ypos-30 100 ypos], ...
+            'latency', num2str(arithmetic_latency), 'en', 'on');
+        reuse_block(blk, 'dv_advance', 'xbsIndex_r4/Delay', ...
+            'Position', [60 ypos+12 100 ypos+42], 'latency', '1', 'en', 'off');
+        reuse_block(blk, 'dv_ready', 'xbsIndex_r4/Logical', ...
+            'Position', [120 ypos-12 155 ypos+24], ...
+            'logical_function', 'AND', 'inputs', '2', 'latency', '0');
+        add_line(blk, 'dv_in/1', 'dv_filled/1');
+        add_line(blk, 'dv_in/1', 'dv_filled/2');
+        add_line(blk, 'dv_in/1', 'dv_advance/1');
+        add_line(blk, 'dv_filled/1', 'dv_ready/1');
+        add_line(blk, 'dv_advance/1', 'dv_ready/2');
+        convert_valid = 'dv_ready/1';
+    end
+
     reuse_block(blk, 'dv_delay', 'xbsIndex_r4/Delay', ...
-        'Position', [60 ypos-8 100 ypos+32], ...
-        'latency', num2str(dv_latency));
-    reuse_block(blk, 'dv_out', 'built-in/outport', ...
-        'Position', [120 ypos 150 ypos+16], 'Port', '3');
-    add_line(blk, 'dv_in/1', 'dv_delay/1');
-    add_line(blk, 'dv_delay/1', 'dv_out/1');
-%     reuse_block(blk, 'dv_goto', 'built-in/goto', ...
-%             'GotoTag', 'dv_in', 'showname', showname, ...
-%             'Position', [60, 50, 60+sizex_goto, 50+sizey_goto]);
-%     add_line(blk, 'dv_in/1', 'dv_goto/1');
-
-    add_line(blk, 'dv_in/1', 'sync_delay/2');
-
-    % NEW: Halt sync if the DV drops
-    %set_param([blk, '/dv_delay'], 'en', 'on');
-    %add_line(blk, 'dv_in/1', 'dv_delay/2');
-
+        'Position', [175 ypos-8 215 ypos+32], ...
+        'latency', num2str(conv_latency), 'en', 'off');
+    add_line(blk, convert_valid, 'dv_delay/1');
 end
 
 % data bus in
@@ -222,12 +224,6 @@ if n_inputs == 1,
   first_stage_hdl_external = absorb_adders;  
 else
   first_stage_hdl_external = 'off';
-end
-
-if async_ops
-    dvalid_en = 'on';
-else
-    dvalid_en = 'off';
 end
 
 reuse_block(blk, 'real_sum', 'casper_library_misc/adder_tree', ...
@@ -260,12 +256,16 @@ for ctr = 1:num_fir_col,
     end
     reuse_block(blk, blk_name, ['casper_library_downconverter/', fir_col_type], ...
         'Position', [200*ctr+200 50 200*ctr+300 250], 'n_inputs', num2str(n_inputs),...
-        'coeff', ['[',num2str(coeff(ctr*n_inputs:-1:(ctr-1)*n_inputs+1)),']'],...
+        'coeff', fir_coeff_string(coeff(ctr*n_inputs:-1:(ctr-1)*n_inputs+1)),...
         'mult_latency', num2str(mult_latency), 'add_latency', num2str(add_latency), ...
         'coeff_bit_width', num2str(coeff_bit_width), 'coeff_bin_pt', num2str(coeff_bin_pt), ...
         'adder_imp', adder_imp, 'first_stage_hdl', absorb_adders, ...
         'async', async_str, 'dbl', symmet_str, 'bus_input', binput_str, ...
         'input_width', num2str(input_width), 'input_bp', num2str(input_bp), 'input_type', input_type);
+    % Unchanged mask values can skip the column callback on a cache upgrade.
+    % Recheck its drawing before wiring the numbered data and DV ports.
+    fir_col_async_init([blk, '/', blk_name]);
+    sum_port = num2str(ctr+1+double(async_ops));
     if bus_input,
         if ctr == 1,
             add_line(blk, 'dbus_in/1', [blk_name, '/1']);
@@ -273,11 +273,11 @@ for ctr = 1:num_fir_col,
             add_line(blk, [prev_blk_name, '/1'], [blk_name, '/1']);
         end
         if coeff_sym,
-            add_line(blk, [blk_name, '/3'], ['real_sum/', num2str(ctr+2)]);
-            add_line(blk, [blk_name, '/4'], ['imag_sum/', num2str(ctr+2)]);
+            add_line(blk, [blk_name, '/3'], ['real_sum/', sum_port]);
+            add_line(blk, [blk_name, '/4'], ['imag_sum/', sum_port]);
         else
-            add_line(blk, [blk_name, '/2'], ['real_sum/', num2str(ctr+2)]);
-            add_line(blk, [blk_name, '/3'], ['imag_sum/', num2str(ctr+2)]);
+            add_line(blk, [blk_name, '/2'], ['real_sum/', sum_port]);
+            add_line(blk, [blk_name, '/3'], ['imag_sum/', sum_port]);
         end
         if async_ops,
             if coeff_sym,
@@ -334,77 +334,128 @@ reuse_block(blk, 'shift2', 'xbsIndex_r4/Shift', ...
     'Position', [200*num_fir_col+500 500 200*num_fir_col+530 515]);
 
 
-% Original convert. This does not include overlfow detection logic. 
-%
-% reuse_block(blk, 'convert1', 'xbsIndex_r4/Convert', ...
-%     'Position', [200*num_fir_col+560 300 200*num_fir_col+590 315], ...
-%     'n_bits', num2str(output_width), 'bin_pt', num2str(output_bp), 'arith_type', 'Signed  (2''s comp)', ...
-%     'latency', num2str(conv_latency), 'quantization', quantization);
-% reuse_block(blk, 'convert2', 'xbsIndex_r4/Convert', ...
-%     'Position', [200*num_fir_col+560 500 200*num_fir_col+590 515], ...
-%     'n_bits', num2str(output_width), 'bin_pt', num2str(output_bp), 'arith_type', 'Signed  (2''s comp)', ...
-%     'latency', num2str(conv_latency), 'quantization', quantization);
-
-reuse_block(blk, 'convert1', 'casper_library_misc/convert_of', ...
-    'bit_width_i', num2str(43), ...
-    'binary_point_i', num2str(34), ...
-    'bit_width_o', num2str(output_width), ...
-    'binary_point_o', num2str(output_bp), ...
-    'quantization', 2, ...
-    'overflow', 'wrap', ...
-    'csp_latency', num2str(conv_latency), ...
-    'Position', [200*num_fir_col+560 300 200*num_fir_col+590 315]);
-
-reuse_block(blk, 'convert2', 'casper_library_misc/convert_of', ...
-    'bit_width_i', num2str(43), ...
-    'binary_point_i', num2str(34), ...
-    'bit_width_o', num2str(output_width), ...
-    'binary_point_o', num2str(output_bp), ...
-    'quantization', 2, ...
-    'overflow', 'wrap', ...
-    'csp_latency', num2str(conv_latency), ...
-    'Position', [200*num_fir_col+560 500 200*num_fir_col+590 515]);
+% The sign extension fits exactly for -2^k <= x < 2^k. Compare the
+% shifted values directly so both scalar and packed input types propagate.
+limit_exp = output_width - output_bp - 1;
+bounds = {'overflow_min', 'overflow_limit'};
+limit_bp = max(0, -limit_exp);
+unit_type = 'Signed (2''s comp)';
+units = {'-1', '1'};
+x = 200*num_fir_col;
+if limit_exp > 0
+    % Concatenate k zero bits after the two-bit codes for -1 and +1.
+    unit_type = 'Unsigned';
+    units = {'3', '1'};
+    reuse_block(blk, 'overflow_zeros', 'xbsIndex_r4/Constant', ...
+        'const', '0', 'arith_type', 'Unsigned', 'gui_display_data_type', 'Fixed-point', ...
+        'n_bits', num2str(limit_exp), 'bin_pt', '0', 'Position', [x+380 655 x+425 675]);
+end
+for idx = 1:2
+    y = 555+40*idx;
+    unit = [bounds{idx}, '_unit'];
+    reuse_block(blk, unit, 'xbsIndex_r4/Constant', ...
+        'const', units{idx}, 'arith_type', unit_type, 'gui_display_data_type', 'Fixed-point', ...
+        'n_bits', num2str(max(2, limit_bp)), 'bin_pt', '0', 'Position', [x+380 y x+425 y+16]);
+    bits = unit;
+    if limit_exp > 0
+        bits = [bounds{idx}, '_bits'];
+        reuse_block(blk, bits, 'xbsIndex_r4/Concat', 'num_inputs', '2', ...
+            'Position', [x+440 y x+475 y+24]);
+        add_line(blk, [unit, '/1'], [bits, '/1']);
+        add_line(blk, 'overflow_zeros/1', [bits, '/2']);
+    end
+    % For k <= 0 the stored codes are already signed +/-1. Setting their
+    % binary point gives the exact fractional bounds without underflow.
+    limit = [bounds{idx}, '_signed'];
+    reuse_block(blk, limit, 'xbsIndex_r4/Reinterpret', ...
+        'force_arith_type', 'on', 'arith_type', 'Signed  (2''s comp)', ...
+        'force_bin_pt', 'on', 'bin_pt', num2str(limit_bp), 'Position', [x+490 y x+535 y+24]);
+    add_line(blk, [bits, '/1'], [limit, '/1']);
+end
 
 reuse_block(blk, 'or_reduce', 'xbsIndex_r4/Logical', ...
-    'logical_function', 2, ...
-    'latency', num2str(1), ...
-    'Position', [200*num_fir_col+620 430 200*num_fir_col+650 490]);
+    'logical_function', 'OR', 'inputs', '4', 'latency', '0', ...
+    'Position', [200*num_fir_col+620 485 200*num_fir_col+650 590]);
 
+compare_modes = {'a>b', 'a<=b'};
+for idx = 1:2
+    shift_name = ['shift', num2str(idx)];
+    % Saved convert1/convert2 children may still be convert_of subsystems.
+    convert_name = ['quantize', num2str(idx)];
+    row = 100+200*idx;
+    reuse_block(blk, convert_name, 'xbsIndex_r4/Convert', ...
+        'n_bits', num2str(output_width), 'bin_pt', num2str(output_bp), ...
+        'arith_type', 'Signed  (2''s comp)', 'quantization', quantization, ...
+        'overflow', 'Wrap', 'latency', num2str(conv_latency), 'pipeline', 'on', ...
+        'Position', [200*num_fir_col+560 row 200*num_fir_col+590 row+15]);
+    add_line(blk, [shift_name, '/1'], [convert_name, '/1']);
+    for side = 1:2
+        cmp = [bounds{side}, num2str(idx)];
+        reuse_block(blk, cmp, 'xbsIndex_r4/Relational', ...
+            'mode', compare_modes{side}, 'latency', num2str(conv_latency), ...
+            'Position', [200*num_fir_col+560 row+20*side 200*num_fir_col+590 row+20*side+15]);
+        add_line(blk, [bounds{side}, '_signed/1'], [cmp, '/1']);
+        add_line(blk, [shift_name, '/1'], [cmp, '/2']);
+        add_line(blk, [cmp, '/1'], ['or_reduce/', num2str(2*(idx-1)+side)]);
+    end
+end
 
 reuse_block(blk, 'ri_to_c', 'casper_library_misc/ri_to_c', ...
     'Position', [200*num_fir_col+620 400 200*num_fir_col+650 430]);
 
 reuse_block(blk, 'sync_out', 'built-in/outport', ...
-    'Position', [200*num_fir_col+500 250 200*num_fir_col+530 265], 'Port', '1');
+    'Position', [200*num_fir_col+680 250 200*num_fir_col+710 265], 'Port', '1');
 reuse_block(blk, 'dout', 'built-in/outport', ...
     'Position', [200*num_fir_col+680 400 200*num_fir_col+710 415], 'Port', '2');
-reuse_block(blk, 'of_out', 'built-in/outport', ...
-    'Position', [200*num_fir_col+700 400 200*num_fir_col+710 415], 'Port', '3');
+% Overflow keeps port 3 for new blocks and synchronous instances.
+control_names = {'of_out'};
+control_positions = {[200*num_fir_col+680 510 200*num_fir_col+710 525]};
+if async_ops
+    control_names{2} = 'dv_out';
+    control_positions{2} = [235 ypos 265 ypos+16];
+    if valid_first
+        control_names = control_names([2 1]);
+        control_positions = control_positions([2 1]);
+    end
+elseif dv_out ~= -1
+    delete_block(dv_out);
+end
+for idx = 1:length(control_names)
+    reuse_block(blk, control_names{idx}, 'built-in/outport', ...
+        'Position', control_positions{idx}, 'Port', num2str(idx+2));
+end
+if async_ops
+    add_line(blk, 'dv_delay/1', 'dv_out/1');
+end
 
 add_line(blk, 'real_sum/2',     'shift1/1');
 add_line(blk, 'imag_sum/2',     'shift2/1');
-add_line(blk, 'shift1/1',       'convert1/1');
-add_line(blk, 'shift2/1',       'convert2/1');
-add_line(blk, 'convert1/1',     'ri_to_c/1');
-add_line(blk, 'convert1/2',     'or_reduce/1');
-add_line(blk, 'convert2/1',     'ri_to_c/2');
-add_line(blk, 'convert2/2',     'or_reduce/2');
+add_line(blk, 'quantize1/1',     'ri_to_c/1');
+add_line(blk, 'quantize2/1',     'ri_to_c/2');
 add_line(blk, 'or_reduce/1',     'of_out/1');
 
 add_line(blk, 'ri_to_c/1',      'dout/1');
-%add_line(blk, 'sync_delay/1',   'real_sum/2');
-%add_line(blk, 'sync_delay/1',   'imag_sum/2');
-add_line(blk, 'real_sum/1',     'sync_out/1');
-
+% The sum trees advance their markers with the data. Release a held marker
+% only with its advancing result, then clock it through the conversion delay.
+tree_sync_port = num2str(1 + double(async_ops));
+add_line(blk, tap_sync, ['real_sum/', tree_sync_port]);
+add_line(blk, tap_sync, ['imag_sum/', tree_sync_port]);
+convert_sync = 'real_sum/1';
 if async_ops
-    add_line(blk, 'sync_delay/1',   'real_sum/2');
-    add_line(blk, 'sync_delay/1',   'imag_sum/2');
     add_line(blk, 'dv_in/1', 'real_sum/1');
-    add_line(blk, 'dv_in/1', 'imag_sum/1');  
-else
-    add_line(blk, 'sync_delay/1',   'real_sum/1');
-    add_line(blk, 'sync_delay/1',   'imag_sum/1');   
+    add_line(blk, 'dv_in/1', 'imag_sum/1');
+    reuse_block(blk, 'sync_ready', 'xbsIndex_r4/Logical', ...
+        'Position', [200*num_fir_col+480 235 200*num_fir_col+510 270], ...
+        'logical_function', 'AND', 'inputs', '2', 'latency', '0');
+    add_line(blk, convert_sync, 'sync_ready/1');
+    add_line(blk, convert_valid, 'sync_ready/2');
+    convert_sync = 'sync_ready/1';
 end
+reuse_block(blk, 'sync_convert', 'xbsIndex_r4/Delay', ...
+    'Position', [200*num_fir_col+560 235 200*num_fir_col+600 270], ...
+    'latency', num2str(conv_latency), 'en', 'off');
+add_line(blk, convert_sync, 'sync_convert/1');
+add_line(blk, 'sync_convert/1', 'sync_out/1');
 
 % backward links for symmetric coefficients
 if coeff_sym,
@@ -437,11 +488,7 @@ if coeff_sym,
 end
 
 if debug_fullscale_output,
-    if async_ops,
-        portnum = 4;
-    else
-        portnum = 3;
-    end
+    portnum = 4 + double(async_ops);
     reuse_block(blk, 'real_fs', 'built-in/outport', ...
         'Position', [200*num_fir_col+680 370 200*num_fir_col+710 385], 'Port', num2str(portnum));
     reuse_block(blk, 'imag_fs', 'built-in/outport', ...
@@ -457,6 +504,6 @@ clean_blocks(blk);
 annotation=sprintf('%d taps\n%d_%d r/i', length(coeff), output_width, output_bp);
 set_param(blk,'AttributesFormatString',annotation);
 
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 
 clog('exiting dec_fir_async_init', 'trace');

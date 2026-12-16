@@ -69,7 +69,10 @@ sizey_goto = 15;
 % bus_input =         strcmp('on', get_var('bus_input', 'defaults', defaults, varargin{:}));
 % double_blk =        strcmp('on', get_var('dbl', 'defaults', defaults, varargin{:}));
 
-n_inputs =          get_var('n_inputs', varargin{:});
+n_inputs = get_var('n_inputs', varargin{:});
+validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'n_inputs');
+n_inputs = double(n_inputs);
 coeff =             get_var('coeff', varargin{:});
 add_latency =       get_var('add_latency', varargin{:});
 mult_latency =      get_var('mult_latency', varargin{:});
@@ -89,6 +92,11 @@ double_blk =        strcmp('on', get_var('dbl', varargin{:}));
 if ~double_blk,
     error('This script should only be called on a doubled-up tap block.');
 end
+validateattributes(coeff_bit_width, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+    mfilename, 'coeff_bit_width');
+validateattributes(coeff, {'numeric', 'logical'}, {'real', 'vector', 'nonempty', 'numel', n_inputs}, ...
+    mfilename, 'coeff');
+fir_coeff_words(coeff, coeff_bit_width, coeff_bin_pt);
 
 if bus_input,
     input_width = get_var('input_width',varargin{:});
@@ -103,23 +111,8 @@ end
 
 delete_lines(blk);
 
-% % default library state
-% if n_inputs == 0,
-%     clog('fir_dbl_col_async_init no inputs', 'trace');
-%     clean_blocks(blk);
-%     save_state(blk, 'defaults', defaults, varargin{:});
-%     clog('exiting fir_dbl_col_async_init', 'trace');
-%     return;
-% end
-
-if length(coeff) ~= n_inputs,
-    clog('number of coefficients must be the same as the number of inputs', {'fir_dbl_col_async_init_debug', 'error'});
-    error('number of coefficients must be the same as the number of inputs');
-end
-
-% draw the inputs differently depending on whether we're taking a bus input or not
+fir_column_inputs(blk, n_inputs, bus_input, double_blk, async_ops);
 if bus_input,
-    reuse_block(blk, 'dbus_in', 'built-in/inport', 'Position', [0 30 30 46], 'Port', '1');
     reuse_block(blk, 'inbus', 'casper_library_flow_control/bus_expand', ...
         'Position', [80 30 150 30+(n_inputs*sizey_goto*3)]);
     set_param([blk, '/inbus'], ...
@@ -131,7 +124,6 @@ if bus_input,
         'show_format', 'off', ...
         'outputToWorkspace', 'off');
     add_line(blk, 'dbus_in/1', 'inbus/1');
-    reuse_block(blk, 'dbus_back_in', 'built-in/inport', 'Position', [0 500 30 516], 'Port', '2');
     reuse_block(blk, 'inbus_back', 'casper_library_flow_control/bus_expand', ...
         'Position', [80 500 150 500+(n_inputs*sizey_goto*3)]);
     set_param([blk, '/inbus_back'], ...
@@ -143,34 +135,8 @@ if bus_input,
         'show_format', 'off', ...
         'outputToWorkspace', 'off');
     add_line(blk, 'dbus_back_in/1', 'inbus_back/1');
-    port_num = 3;
-else
-    port_num = 1;
-    for ctr = 1 : n_inputs,
-        ctrstr = num2str(ctr);
-        reuse_block(blk, ['real', ctrstr], 'built-in/inport', ...
-            'Position', [30 ctr*80 60 15+80*ctr], ...
-            'Port', num2str(port_num));
-        reuse_block(blk, ['imag', ctrstr], 'built-in/inport', ...
-            'Position', [30 ctr*80+30 60 45+80*ctr], ...
-            'Port', num2str(port_num+1));
-        port_num = port_num + 2;
-    end
-    offset = n_inputs*50*2;
-    for ctr = 1 : n_inputs,
-        ctrstr = num2str(ctr);
-        reuse_block(blk, ['real_back', ctrstr], 'built-in/inport', ...
-            'Position', [30 offset+ctr*80 60 offset+15+80*ctr], ...
-            'Port', num2str(port_num));
-        reuse_block(blk, ['imag_back', ctrstr], 'built-in/inport', ...
-            'Position', [30 offset+ctr*80+30 60 offset+45+80*ctr], ...
-            'Port', num2str(port_num+1));
-        port_num = port_num + 2;
-    end
 end
 if async_ops,
-    reuse_block(blk, 'dv', 'built-in/inport', 'Position', [0 0 30 16]);
-    set_param([blk, '/dv'], 'Port', num2str(port_num));
     reuse_block(blk, 'dv_in', 'built-in/goto', ...
         'GotoTag', 'dv_in', 'showname', showname, ...
         'Position', [50 0 120 16]);
@@ -187,7 +153,7 @@ for ctr = 1 : n_inputs,
         'Position', [400 tap_ypos 470 tap_ypos+120], ...
         'add_latency', num2str(add_latency), ...
         'mult_latency', num2str(mult_latency), ...
-        'factor', num2str(coeff(ctr)), ...
+        'factor', fir_coeff_string(coeff(ctr)), ...
         'coeff_bit_width', num2str(coeff_bit_width), ...
         'coeff_bin_pt', num2str(coeff_bin_pt), 'dbl', 'on');
     if async_ops,
@@ -290,8 +256,12 @@ if n_inputs > 1,
     
     
     reuse_block(blk, 'c1', 'xbsIndex_r4/Constant', ...
+        'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+        'const', '1', 'n_bits', '1', 'bin_pt', '0', ...
         'explicit_period', 'on', 'Position', [750 100 780 110]);
     reuse_block(blk, 'c2', 'xbsIndex_r4/Constant', ...
+        'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+        'const', '1', 'n_bits', '1', 'bin_pt', '0', ...
         'explicit_period', 'on', 'Position', [750 200+20*n_inputs 780 210+20*n_inputs]);
     reuse_block(blk, 'term1','built-in/Terminator', 'Position', [1000 100 1015 115]);	
     add_line(blk, 'adder_tree1/1', 'term1/1');

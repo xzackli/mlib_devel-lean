@@ -47,10 +47,10 @@ defaults = {'n_inputs', 1, 'coeff', 0.1, 'add_latency', 2, 'mult_latency', 3, ..
     'first_stage_hdl', 'off', 'adder_imp', 'Fabric'};
 
 check_mask_type(blk, 'fir_col');
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-clog('fir_col_init post same_state', 'trace');
-munge_block(blk, varargin{:});
 n_inputs = get_var('n_inputs','defaults', defaults, varargin{:});
+validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    mfilename, 'n_inputs');
+n_inputs = double(n_inputs);
 coeff = get_var('coeff','defaults', defaults, varargin{:});
 add_latency = get_var('add_latency','defaults', defaults, varargin{:});
 mult_latency = get_var('mult_latency','defaults', defaults, varargin{:});
@@ -59,19 +59,26 @@ coeff_bin_pt = get_var('coeff_bin_pt','defaults', defaults, varargin{:});
 first_stage_hdl = get_var('first_stage_hdl','defaults', defaults, varargin{:});
 adder_imp = get_var('adder_imp','defaults', defaults, varargin{:});
 
+if n_inputs ~= 0
+    validateattributes(coeff_bit_width, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+        mfilename, 'coeff_bit_width');
+    validateattributes(coeff, {'numeric', 'logical'}, {'real', 'vector', 'nonempty', 'numel', n_inputs}, ...
+        mfilename, 'coeff');
+    fir_coeff_words(coeff, coeff_bit_width, coeff_bin_pt);
+end
+[match, state_args] = fir_same_state(blk, coeff, n_inputs ~= 0, ...
+    'defaults', defaults, 'fir_draw_version', 4, varargin{:});
+if match, return, end
+munge_block(blk, varargin{:});
+
 delete_lines(blk);
 
 %default library state
 if n_inputs == 0,
   clean_blocks(blk);
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting fir_col_init', 'trace');
   return;
-end
-
-if length(coeff) ~= n_inputs,
-  clog('number of coefficients must be the same as the number of inputs', {'fir_col_init_debug', 'error'});
-  error('number of coefficients must be the same as the number of inputs');
 end
 
 for i=1:n_inputs,
@@ -79,7 +86,7 @@ for i=1:n_inputs,
     reuse_block(blk, ['imag',num2str(i)], 'built-in/inport', 'Position', [30 i*80+30 60 45+80*i]);
     reuse_block(blk, ['fir_tap',num2str(i)], 'casper_library_downconverter/fir_tap', ...
         'Position', [180 i*160-70 230 50+160*i], 'csp_latency', num2str(mult_latency), ...
-        'factor',num2str(coeff(i)), 'coeff_bit_width', num2str(coeff_bit_width), ...
+        'factor',fir_coeff_string(coeff(i)), 'coeff_bit_width', num2str(coeff_bit_width), ...
 	'coeff_bin_pt', num2str(coeff_bin_pt));
     reuse_block(blk, ['real_out',num2str(i)], 'built-in/outport', 'Position', [350 i*80 380 15+80*i], 'Port', num2str(2*i-1));
     reuse_block(blk, ['imag_out',num2str(i)], 'built-in/outport', 'Position', [350 i*80+30 380 45+80*i], 'Port', num2str(2*i));
@@ -89,6 +96,13 @@ reuse_block(blk, 'real_sum', 'built-in/outport', 'Position', [600 10+20*n_inputs
 reuse_block(blk, 'imag_sum', 'built-in/outport', 'Position', [600 110+20*n_inputs 630 130+20*n_inputs], 'Port', num2str(2*n_inputs+2));
 
 if n_inputs > 1,
+    % An inactive link can still carry the old latency-only tree mask.
+    for tree = 1:2
+        tree_handle = getSimulinkBlockHandle([blk, '/adder_tree', num2str(tree)]);
+        if tree_handle ~= -1 && ~ismember('csp_latency', get_param(tree_handle, 'MaskNames'))
+            delete_block(tree_handle);
+        end
+    end
     reuse_block(blk, 'adder_tree1', 'casper_library_misc/adder_tree', ...
         'Position', [500 100 550 100+20*n_inputs], 'n_inputs', num2str(n_inputs),...
         'csp_latency', num2str(add_latency), 'first_stage_hdl', first_stage_hdl, 'adder_imp', adder_imp);
@@ -96,8 +110,12 @@ if n_inputs > 1,
         'Position', [500 200+20*n_inputs 550 200+20*n_inputs+20*n_inputs], 'n_inputs', num2str(n_inputs),...
         'csp_latency', num2str(add_latency), 'first_stage_hdl', first_stage_hdl, 'adder_imp', adder_imp);
     reuse_block(blk, 'c1', 'xbsIndex_r4/Constant', ...
+        'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+        'const', '1', 'n_bits', '1', 'bin_pt', '0', ...
         'explicit_period', 'on', 'Position', [450 100 480 110]);
     reuse_block(blk, 'c2', 'xbsIndex_r4/Constant', ...
+        'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+        'const', '1', 'n_bits', '1', 'bin_pt', '0', ...
         'explicit_period', 'on', 'Position', [450 200+20*n_inputs 480 210+20*n_inputs]);
     reuse_block(blk, 'term1','built-in/Terminator', 'Position', [600 100 615 115]);	
     add_line(blk, 'adder_tree1/1', 'term1/1');
@@ -127,6 +145,6 @@ end
 % When finished drawing blocks and lines, remove all unused blocks.
 clean_blocks(blk);
 
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 
 clog('exiting fir_col_init', 'trace');

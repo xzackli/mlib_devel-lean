@@ -121,7 +121,7 @@ else
     frac_width = 24;
 end
 
-state_args = {'defaults', defaults, 'draw_version', 3, varargin{:}};
+state_args = {'defaults', defaults, 'adder_tree_draw_version', 5, 'draw_version', 3, varargin{:}};
 if same_state(blk, state_args{:}), return, end
 clog('adder_tree_init: post same_state', 'trace');
 munge_block(blk, varargin{:});
@@ -151,8 +151,8 @@ end
 adder_enable = 'off';
 delay_enable = 'off';
 if dvalid_en
-    adder_enable = 'on';
     if latency > 0
+        adder_enable = 'on';
         delay_enable = 'on';
     end
     reuse_block(blk, 'dv_in', 'built-in/inport', 'Position', [30 30 60 45]);
@@ -172,7 +172,7 @@ end
 % Sync advances on the same clocks as the adder stages.
 reuse_block(blk, 'sync_out', 'built-in/outport', 'Position', [30+(stages+1)*100 10 60+(stages+1)*100 25], ...
     'Port', '1');
-if stages == 0
+if total_latency == 0
     add_line(blk, 'sync/1', 'sync_out/1');
     if dvalid_en
         reuse_block(blk, 'dv_term', 'built-in/Terminator', 'Position', [80 30 100 50]);
@@ -189,7 +189,8 @@ else
     add_line(blk, 'sync_delay/1', 'sync_out/1');
 end
 
-reuse_block(blk, 'dout', 'built-in/outport', 'Position', [30+(stages+1)*100 40 60+(stages+1)*100 55]);
+reuse_block(blk, 'dout', 'built-in/outport', 'Position', [30+(stages+1)*100 40 60+(stages+1)*100 55], ...
+    'Port', '2');
 
 if floating_point
     float_inputs = cell(1, n_inputs);
@@ -254,7 +255,7 @@ if floating_point
                         'pipelined', 'on', 'use_rpm', 'on', 'en', adder_enable, ...
                         'Position', [30+stage*100 j*80-40 70+stage*100 j*80+20]);
 
-                    if dvalid_en
+                    if strcmp(adder_enable, 'on')
                         add_line(blk, 'dv_in/1', [addr, '/3'], 'autorouting', 'on');
                     end
 
@@ -271,8 +272,8 @@ if floating_point
                     dly = ['dly',num2str(blk_cnt)];
                     blks{j} = dly;
                     reuse_block(blk, dly, 'xbsIndex_r4/Delay', ...
-                        'latency', num2str(latency), ...
-                        'reg_retiming', 'on', 'en', delay_enable, ...
+                        'latency', num2str(latency), 'en', delay_enable, ...
+                        'reg_retiming', 'on', ...
                         'Position', [30+stage*100 j*80-40 70+stage*100 j*80+20]);
                     if strcmp(delay_enable, 'on')
                         add_line(blk, 'dv_in/1', [dly, '/2'], 'autorouting', 'on');
@@ -328,7 +329,7 @@ else
                         'pipelined', 'on', 'use_rpm', 'on', 'en', adder_enable, ...
                         'Position', [30+stage*100 j*80-40 70+stage*100 j*80+20]);
                     
-                    if dvalid_en
+                    if strcmp(adder_enable, 'on')
                         add_line(blk, 'dv_in/1', [addr, '/3'], 'autorouting', 'on');
                     end
                     
@@ -344,8 +345,8 @@ else
                     dly = ['dly',num2str(blk_cnt)];
                     blks{j} = dly;
                     reuse_block(blk, dly, 'xbsIndex_r4/Delay', ...
-                        'latency', num2str(latency), ...
-                        'reg_retiming', 'on', 'en', delay_enable, ...
+                        'latency', num2str(latency), 'en', delay_enable, ...
+                        'reg_retiming', 'on', ...
                         'Position', [30+stage*100 j*80-40 70+stage*100 j*80+20]);
                     if strcmp(delay_enable, 'on')
                         add_line(blk, 'dv_in/1', [dly, '/2'], 'autorouting', 'on');

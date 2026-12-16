@@ -24,20 +24,23 @@
 %                                                                             %
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-function fir_dbl_tap_async_init(blk)
+function fir_dbl_tap_async_init(blk, varargin)
     clog('entering fir_dbl_tap_async_init', 'trace');
-    varargin = make_varargin(blk);
+    if nargin == 1
+        varargin = make_varargin(blk);
+    end
     defaults = {};
     check_mask_type(blk, 'fir_tap_async');
-    if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+    factor = get_var('factor', 'defaults', defaults, varargin{:});
+    coeff_bit_width = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
+    coeff_bin_pt = get_var('coeff_bin_pt', 'defaults', defaults, varargin{:});
+    words = fir_coeff_words(factor, coeff_bit_width, coeff_bin_pt);
+    [match, state_args] = fir_same_state(blk, factor, coeff_bit_width ~= 0, ...
+        'defaults', defaults, 'fir_draw_version', 1, varargin{:});
+    if match, return, end
     clog('fir_dbl_tap_async_init post same_state', 'trace');
     munge_block(blk, varargin{:});
 
-%     factor          = get_var('factor','defaults', defaults, varargin{:});
-%     add_latency     = get_var('latency','defaults', defaults, varargin{:});
-%     mult_latency    = get_var('latency','defaults', defaults, varargin{:});
-    coeff_bit_width = get_var('coeff_bit_width','defaults', defaults, varargin{:});
-%     coeff_bin_pt    = get_var('coeff_bin_pt','defaults', defaults, varargin{:});
     async_ops = strcmp('on', get_var('async','defaults', defaults, varargin{:}));
     double_blk = strcmp('on', get_var('dbl','defaults', defaults, varargin{:}));
 
@@ -50,7 +53,7 @@ function fir_dbl_tap_async_init(blk)
     %default state in library
     if coeff_bit_width == 0,
         clean_blocks(blk);
-        save_state(blk, 'defaults', defaults, varargin{:});  
+        save_state(blk, state_args{:});
         return; 
     end
 
@@ -91,17 +94,22 @@ reuse_block(blk, 'Register3', 'xbsIndex_r4/Register');
 set_param([blk,'/Register3'], ...
 'Position', '[315 286 360 334]');
 
-    reuse_block(blk, 'coefficient', 'xbsIndex_r4/Constant');
-    set_param([blk,'/coefficient'], ...
-        'const', 'factor', ...
-        'n_bits', 'coeff_bit_width', ...
-        'bin_pt', 'coeff_bin_pt', ...
-        'explicit_period', 'on', ...
-        'Position', '[165 354 285 386]');
+    % VMC exposes an enable port only on pipelined arithmetic.
+    mult_latency = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+    mult_enable = 'off';
+    if async_ops && mult_latency > 0
+        mult_enable = 'on';
+    end
+    add_latency = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+    add_enable = 'off';
+    if async_ops && add_latency > 0
+        add_enable = 'on';
+    end
+
+    coeff_port = fir_tap_coefficient(blk, 'coefficient', [165 354 285 386], factor, words);
     
-    reuse_block(blk, 'AddSub0', 'xbsIndex_r4/AddSub');
-    set_param([blk,'/AddSub0'], ...
-        'latency', 'add_latency', ...
+    reuse_block(blk, 'AddSub0', 'xbsIndex_r4/AddSub', ...
+        'en', add_enable, 'latency', 'add_latency', ...
         'arith_type', 'Signed  (2''s comp)', ...
         'n_bits', '18', ...
         'bin_pt', '16', ...
@@ -109,19 +117,17 @@ set_param([blk,'/Register3'], ...
         'use_rpm', 'on', ...
         'Position', '[180 412 230 463]');
 
-    reuse_block(blk, 'Mult0', 'xbsIndex_r4/Mult');
-        set_param([blk,'/Mult0'], ...
+    reuse_block(blk, 'Mult0', 'xbsIndex_r4/Mult', ...
         'n_bits', '18', ...
         'bin_pt', '17', ...
-        'latency', 'mult_latency', ...
+        'en', mult_enable, 'latency', 'mult_latency', ...
         'use_behavioral_HDL', 'on', ...
         'use_rpm', 'off', ...
         'placement_style', 'Rectangular shape', ...
         'Position', '[315 402 365 453]');
 
-    reuse_block(blk, 'AddSub1', 'xbsIndex_r4/AddSub');
-        set_param([blk,'/AddSub1'], ...
-        'latency', 'add_latency', ...
+    reuse_block(blk, 'AddSub1', 'xbsIndex_r4/AddSub', ...
+        'en', add_enable, 'latency', 'add_latency', ...
         'arith_type', 'Signed  (2''s comp)', ...
         'n_bits', '18', ...
         'bin_pt', '16', ...
@@ -129,11 +135,10 @@ set_param([blk,'/Register3'], ...
         'use_rpm', 'on', ...
         'Position', '[180 497 230 548]');
 
-    reuse_block(blk, 'Mult1', 'xbsIndex_r4/Mult');
-        set_param([blk,'/Mult1'], ...
+    reuse_block(blk, 'Mult1', 'xbsIndex_r4/Mult', ...
         'n_bits', '18', ...
         'bin_pt', '17', ...
-        'latency', 'mult_latency', ...
+        'en', mult_enable, 'latency', 'mult_latency', ...
         'use_behavioral_HDL', 'on', ...
         'use_rpm', 'off', ...
         'placement_style', 'Rectangular shape', ...
@@ -175,23 +180,11 @@ set_param([blk,'/Register3'], ...
         set_param([blk, '/Register1'], 'en', 'on');
         set_param([blk, '/Register2'], 'en', 'on');
         set_param([blk, '/Register3'], 'en', 'on');
-        set_param([blk, '/Mult0'], 'en', 'on');        
-        set_param([blk, '/Mult1'], 'en', 'on');
     else
         set_param([blk, '/Register0'], 'en', 'off');
         set_param([blk, '/Register1'], 'en', 'off');
         set_param([blk, '/Register2'], 'en', 'off');
         set_param([blk, '/Register3'], 'en', 'off');
-        set_param([blk, '/Mult0'], 'en', 'off');        
-        set_param([blk, '/Mult1'], 'en', 'off'); 
-    end
-    
-    if async_ops,
-        set_param([blk, '/AddSub0'], 'en', 'on');        
-        set_param([blk, '/AddSub1'], 'en', 'on');
-    else
-        set_param([blk, '/AddSub0'], 'en', 'off');        
-        set_param([blk, '/AddSub1'], 'en', 'off');      
     end
     
     if async_ops,
@@ -199,10 +192,14 @@ set_param([blk,'/Register3'], ...
         add_line(blk, 'dv_in/1', 'Register1/2', 'autorouting', 'on');
         add_line(blk, 'dv_in/1', 'Register2/2', 'autorouting', 'on');
         add_line(blk, 'dv_in/1', 'Register3/2', 'autorouting', 'on');
+    end
+    if strcmp(mult_enable, 'on')
         add_line(blk, 'dv_in/1', 'Mult0/3', 'autorouting', 'on');
-        add_line(blk, 'dv_in/1', 'Mult1/3', 'autorouting', 'on');  
+        add_line(blk, 'dv_in/1', 'Mult1/3', 'autorouting', 'on');
+    end
+    if strcmp(add_enable, 'on')
         add_line(blk, 'dv_in/1', 'AddSub0/3', 'autorouting', 'on');
-        add_line(blk, 'dv_in/1', 'AddSub1/3', 'autorouting', 'on'); 
+        add_line(blk, 'dv_in/1', 'AddSub1/3', 'autorouting', 'on');
     end
     add_line(blk,'d/1','AddSub1/2', 'autorouting', 'on');
     add_line(blk,'d/1','Register3/1', 'autorouting', 'on');
@@ -215,8 +212,8 @@ set_param([blk,'/Register3'], ...
     add_line(blk,'Register0/1','a_out/1', 'autorouting', 'on');
     add_line(blk,'Register1/1','b_out/1', 'autorouting', 'on');
     add_line(blk,'Register2/1','c_out/1', 'autorouting', 'on');
-    add_line(blk,'coefficient/1','Mult0/1', 'autorouting', 'on');
-    add_line(blk,'coefficient/1','Mult1/1', 'autorouting', 'on');
+    add_line(blk, coeff_port, 'Mult0/1', 'autorouting', 'on');
+    add_line(blk, coeff_port, 'Mult1/1', 'autorouting', 'on');
     add_line(blk,'Register3/1','d_out/1', 'autorouting', 'on');
     add_line(blk,'AddSub0/1','Mult0/2', 'autorouting', 'on');
     add_line(blk,'Mult0/1','real/1', 'autorouting', 'on');
@@ -225,7 +222,7 @@ set_param([blk,'/Register3'], ...
 
     % When finished drawing blocks and lines, remove all unused blocks.
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting fir_dbl_tap_async_init', 'trace');
 
 end % fir_dbl_tap_init
