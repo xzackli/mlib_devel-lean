@@ -20,16 +20,35 @@ function convert_init(blk,varargin)
 %            1 = 'Wrap'
 %            2 = 'Saturate'
 % latency = The latency of the underlying adder block.
+%
+% Editable library definitions install missing rounding paths on redraw.
+% To prepare a source before configuring its links, run upgrade_convert_bias.
 
 check_mask_type(blk, 'convert');
 
 defaults = {'csp_latency', 2};
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-munge_block(blk, varargin{:});
 bin_pt_in = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
-n_bits_out = get_var('n_bits_out', 'defaults', defaults, varargin{:});
 bin_pt_out = get_var('bin_pt_out', 'defaults', defaults, varargin{:});
+% The rounding path appends a guard bit and uses a child binary point of BP+1.
+point_attr = {'scalar', 'real', 'finite', 'integer', '>=', -4096, '<=', 4095};
+validateattributes(bin_pt_in, {'numeric', 'logical'}, {}, mfilename, 'bin_pt_in');
+validateattributes(bin_pt_out, {'numeric', 'logical'}, {}, mfilename, 'bin_pt_out');
+bin_pt_in = double(bin_pt_in);
+bin_pt_out = double(bin_pt_out);
+validateattributes(bin_pt_in, {'double'}, point_attr, mfilename, 'bin_pt_in');
+validateattributes(bin_pt_out, {'double'}, point_attr, mfilename, 'bin_pt_out');
+if bin_pt_out < 0
+    error('casper:convert:NegativeOutputPoint', 'The output binary point must be nonnegative.');
+end
+if bin_pt_out > bin_pt_in
+    error('casper:convert:FractionalUpscaling', 'Does not support upscaling of fractional bits.');
+end
+chop = bin_pt_in - bin_pt_out;
+
+state_args = {'defaults', defaults, 'draw_version', 5, varargin{:}};
+if same_state(blk, state_args{:}), return, end
+n_bits_out = get_var('n_bits_out', 'defaults', defaults, varargin{:});
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
 overflow = get_var('overflow', 'defaults', defaults, varargin{:});
 latency = get_var('csp_latency', 'defaults', defaults, varargin{:});
@@ -40,81 +59,87 @@ if bin_pt_out == bin_pt_in
     quantization = 'Truncate';
 end
 
-% Calc number of fractional bits that will be chopped
-chop=bin_pt_in-bin_pt_out;
-if chop < 0
-  errordlg('Does not support upscaling of fractional bits.')
-end
-
-% Setup some defaults for round to even
-  qparam = 'Round  (unbiased: Even Values)';
-  qstr='round even';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='AND';
-  almost_half=2^chop-1;
-
-% Override above defaults based on quantization mode
+% Native adder modes append a zero guard bit. The other modes select
+% the bit to append at a tie, then truncate after adding the bias.
+slice_base0 = 'LSB of Input';
+slice_bit0 = 0;
+tweak_op = 'NOR';
 switch quantization
 case 'Truncate'
-  qstr='truncate';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='NOR';
-  almost_half=0;
+    qstr = 'truncate';
 case 'Round  (unbiased: +/- Inf)'
-  qstr='round inf';
-  slice_base0='MSB of Input';
-  slice_bit0=chop;
-  slice_bit0=0;
-  tweak_op='XOR';
+    qstr = 'round inf';
 case 'Round  (unbiased: Even Values)'
-  qstr='round even';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='AND';
-  almost_half=2^chop-1;
+    qstr = 'round even';
+    slice_bit0 = chop;
+    tweak_op = 'AND';
 case 'Round  (unbiased: Zero)'
-  qstr='round zero';
-  slice_base0='MSB of Input';
-  slice_bit0=chop;
-  slice_bit0=0;
+    qstr = 'round zero';
+    slice_base0 = 'MSB of Input';
+    tweak_op = 'AND';
 case 'Round  (unbiased: Odd Values)'
-  qstr='round odd';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='XOR';
+    qstr = 'round odd';
+    slice_bit0 = chop;
+    tweak_op = 'XOR';
 case 'Round  (biased: Up)'
-  qstr='round half up';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='OR';
+    qstr = 'round half up';
+    tweak_op = 'OR';
 case 'Round  (biased: Down)'
-  qstr='round half down';
-  slice_base0='LSB of Input';
-  slice_bit0=chop;
-  tweak_op='NOR';
+    qstr = 'round half down';
+otherwise
+    error('casper:convert:Quantization', 'Unknown quantization mode.');
 end
 
-% Setup bit slice
-set_param([blk,'/bit'], ...
-    'base0', num2str(slice_base0), ...
-    'bit0', num2str(slice_bit0));
+% Only Truncate and round-away are common to the AddSub blocksets.
+bias_point = bin_pt_in + 1;
+bias_width = bias_point;
+bias_type = 'Unsigned';
+adder_quant = 'Truncate';
+native = any(strcmp(quantization, {'Truncate', 'Round  (unbiased: +/- Inf)'}));
+if native
+    adder_quant = quantization;
+    bias_value = '0';
+elseif chop <= 53
+    % Every integer through 2^53 is exactly representable as a double.
+    bias_value = sprintf('%.0f', 2^chop - 1);
+else
+    bias_value = '-1';
+    bias_type = 'Signed (2''s comp)';
+    bias_width = chop;
+end
 
-  % Setup tweak
-  set_param([blk,'/tweak_op'], ...
-    'logical_function', tweak_op);
+% With no retained integer bits, the parity tap may be one past the MSB.
+% The migrated source feeds the slice a copy of the input with its sign prepended.
+needs_parity = slice_bit0 > 0 && bin_pt_out == 0 && ...
+    getSimulinkBlockHandle([blk '/parity_input']) == -1;
+needs_bias = ~native && chop > 53 && getSimulinkBlockHandle([blk '/bias_widen']) == -1;
+needs_upgrade = needs_parity || needs_bias;
 
-  % Setup almost_half
-  set_param([blk,'/almost_half'], ...
-    'const', num2str(almost_half), ...
-    'n_bits', num2str(bin_pt_in+1));
+% Keep the resolved link when initializing a self-modifiable source. Older
+% standalone blocks use the existing editable-instance redraw path.
+if needs_upgrade || strcmp(get_param(blk, 'MaskSelfModifiable'), 'off') || ...
+        any(strcmp(varargin(1:2:end), 'munge'))
+    munge_block(blk, varargin{:});
+end
+if needs_upgrade
+    upgrade_convert_bias(blk);
+end
 
-  % Setup force blocks
-  for name={'force1','force2'}
-    set_param([blk,'/',name{1}], ...
-      'bin_pt', num2str(bin_pt_in+1));
-  end
+set_param([blk,'/bit'], 'base0', slice_base0, 'bit0', num2str(slice_bit0));
+set_param([blk,'/tweak_op'], 'logical_function', tweak_op);
+set_param([blk,'/almost_half'], ...
+    'const', bias_value, 'gui_display_data_type', 'Fixed-point', ...
+    'arith_type', bias_type, 'n_bits', num2str(bias_width), 'bin_pt', '0');
+
+% This optional path also exists in models drawn by the previous initializer.
+if getSimulinkBlockHandle([blk '/bias_widen']) ~= -1
+    set_param([blk,'/bias_widen'], 'n_bits', num2str(bias_point));
+end
+
+  set_param([blk,'/force1'], 'bin_pt', num2str(bias_point));
+  set_param([blk,'/force2'], ...
+    'force_arith_type', 'on', 'arith_type', 'Unsigned', ...
+    'force_bin_pt', 'on', 'bin_pt', num2str(bias_point));
 
   % Setup adder
   if implementation == 2
@@ -130,7 +155,7 @@ set_param([blk,'/bit'], ...
   set_param([blk,'/adder'], ...
     'n_bits', num2str(n_bits_out), ...
     'bin_pt', num2str(bin_pt_out), ...
-    'overflow', overflow, ...
+    'quantization', adder_quant, 'overflow', overflow, ...
     'latency', num2str(latency), ...
     'use_behavioral_HDL', use_behavioral_HDL, ...
     'hw_selection', hw_selection, ...
@@ -141,4 +166,4 @@ set_param([blk,'/bit'], ...
     bin_pt_in,n_bits_out,bin_pt_out,qstr,lower(overflow),latency);
   set_param(blk,'AttributesFormatString',annotation);
 
-  save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter value
+  save_state(blk, state_args{:});  % Save and back-populate mask parameter value

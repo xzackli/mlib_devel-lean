@@ -16,18 +16,13 @@ function complex_convert_init(blk,varargin)
 % overflow = Overflow mode
 %            1 = 'Wrap'
 %            2 = 'Saturate'
+%            3 = 'Error'
 % latency = The latency of the underlying convert blocks.
 %
 % n_bits and bin_pt are assumed equal for both components.
 check_mask_type(blk, 'complex_convert');
 
 defaults = {};
-
-% Bail out if state matches parameters
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-
-% Maybe munge block
-munge_block(blk,varargin)
 
 n_bits_in = get_var('n_bits_in','defaults',defaults,varargin{:});
 bin_pt_in = get_var('bin_pt_in','defaults',defaults,varargin{:});
@@ -46,24 +41,32 @@ case 'Round  (unbiased: +/- Inf)'
 case 'Round  (unbiased: Even Values)'
   qstr='round even';
 otherwise
-  errordlg('Error with quantization selection.');
+  error('casper:complex_convert:Quantization', 'Unknown quantization selection.');
 end
 
+child_overflow = overflow;
 switch overflow
 case 'Wrap'
   ostr='wrap';
 case 'Saturate'
   ostr='saturate';
+case 'Error'
+  ostr='error';
+  child_overflow = 'Flag as error';
 otherwise
-  errordlg('Error with overflow selection.');
+  error('casper:complex_convert:Overflow', 'Unknown overflow selection.');
 end
+
+state_args = {'defaults', defaults, 'draw_version', 2, varargin{:}};
+if same_state(blk, state_args{:}), return, end
+munge_block(blk, varargin{:});
 
 for name={'convert_re','convert_im'}
 set_param([blk,'/',name{1}], ...
   'n_bits',       num2str(n_bits_out), ...
   'bin_pt',       num2str(bin_pt_out), ...
   'quantization', quantization, ...
-  'overflow',     overflow, ...
+  'overflow',     child_overflow, ...
   'latency',      num2str(latency));
 end
 
@@ -74,4 +77,4 @@ set_param([blk,'/c_to_ri'],'bin_pt',num2str(bin_pt_in));
 annotation=sprintf('%d_%d ==> %d_%d\n%s, %s\nlatency = %d',n_bits_in, bin_pt_in, n_bits_out, bin_pt_out, qstr, ostr, latency);
 set_param(blk,'AttributesFormatString',annotation);
 
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});

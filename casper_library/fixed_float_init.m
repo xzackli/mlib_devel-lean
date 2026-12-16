@@ -37,6 +37,11 @@ function fixed_float_init(blk, varargin)
   
   check_mask_type(blk, 'fixed_to_float');
 
+  cmplx = get_var('cmplx', 'defaults', defaults, varargin{:});
+  if strcmp(cmplx, 'on') || isequal(cmplx, 1) || isequal(cmplx, true)
+    error('casper:fixed_float:ComplexUnsupported', 'Complex fixed-to-float conversion is not supported.');
+  end
+
   if same_state(blk, 'defaults', defaults, varargin{:}), return, end
   munge_block(blk, varargin{:});
 
@@ -56,7 +61,6 @@ function fixed_float_init(blk, varargin)
   n_bits_in      = get_var('n_bits_in', 'defaults', defaults, varargin{:});
   bin_pt         = get_var('bin_pt', 'defaults', defaults, varargin{:});
   num_vec        = get_var('num_vec', 'defaults', defaults, varargin{:});
-  cmplx          = get_var('cmplx', 'defaults', defaults, varargin{:});
   latency          = get_var('csp_latency', 'defaults', defaults, varargin{:});
   
   delete_lines(blk);
@@ -89,16 +93,6 @@ function fixed_float_init(blk, varargin)
   %%%%%%%%%%%%%%
   
   ypos_tmp = ypos + mult_d; %reset ypos
-
-  if strcmp(cmplx, 'on')
-    outputWidth           = mat2str((exp_width+frac_width)*2);
-    outputBinaryPt        = mat2str(0);
-    outputArithmeticType  = mat2str(0);  
-  else
-    outputWidth           = mat2str(exp_width+frac_width);
-    outputBinaryPt        = mat2str(0);
-    outputArithmeticType  = mat2str(0);
-
 
   reuse_block(blk, 'debus', 'casper_library_flow_control/bus_expand', ...
     'mode', 'divisions of equal size', ...
@@ -143,5 +137,5 @@ function fixed_float_init(blk, varargin)
   save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
   clog('exiting fixed_float_init','trace');
 
-end % pfb_fir_taps_init
+end % fixed_float_init
 

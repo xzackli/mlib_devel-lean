@@ -59,7 +59,8 @@ defaults = { ...
     'quantization', 'Round  (unbiased: +/- Inf)', ...
     'overflow', 'Wrap'};
 
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+state_args = {'defaults', defaults, 'draw_version', 2, varargin{:}};
+if same_state(blk, state_args{:}), return, end
 clog('twiddle_general_init post same_state', 'trace');
 check_mask_type(blk, 'twiddle_general');
 munge_block(blk, varargin{:});
@@ -76,7 +77,6 @@ mult_latency      = get_var('mult_latency', 'defaults', defaults, varargin{:});
 conv_latency      = get_var('conv_latency', 'defaults', defaults, varargin{:});
 bram_latency      = get_var('bram_latency', 'defaults', defaults, varargin{:});
 add_pipe_latency  = get_var('add_pipe_latency', 'defaults', defaults, varargin{:});
-mult_pipe_latency = get_var('mult_pipe_latency', 'defaults', defaults, varargin{:});  
 coeffs_bit_limit  = get_var('coeffs_bit_limit', 'defaults', defaults, varargin{:});
 coeff_sharing     = get_var('coeff_sharing', 'defaults', defaults, varargin{:});
 coeff_decimation  = get_var('coeff_decimation', 'defaults', defaults, varargin{:});
@@ -84,6 +84,7 @@ coeff_generation  = get_var('coeff_generation', 'defaults', defaults, varargin{:
 cal_bits          = get_var('cal_bits', 'defaults', defaults, varargin{:});
 n_bits_rotation   = get_var('n_bits_rotation', 'defaults', defaults, varargin{:});
 floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
+floating_point    = strcmp(floating_point, 'on') || isequal(floating_point, 1);
 float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
 exp_width         = get_var('exp_width', 'defaults', defaults, varargin{:});
 frac_width        = get_var('frac_width', 'defaults', defaults, varargin{:});  
@@ -100,7 +101,7 @@ delete_lines(blk);
 if n_inputs == 0 || FFTSize == 0, 
   clean_blocks(blk);
   set_param(blk, 'AttributesFormatString', '');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting twiddle_general_init', 'trace');
   return;
 end
@@ -124,13 +125,6 @@ if add_pipe_latency > 0
 else
     pipeline_add_en = 'off';      
 end
-
-if mult_pipe_latency > 0
-    pipeline_mult_en = 'on';
-else
-    pipeline_mult_en = 'off';      
-end
-
 
 %sync signal path
 reuse_block(blk, 'sync_in', 'built-in/Inport', 'Port', '3', 'Position', [10 108 40 122]);
@@ -227,7 +221,12 @@ end
 
 
 if floating_point
-    
+    mult_pipe_latency = double(get_var('mult_pipe_latency', 'defaults', defaults, varargin{:}));
+    if mult_pipe_latency > 0
+        pipeline_mult_en = 'on';
+    else
+        pipeline_mult_en = 'off';
+    end
     multiplier_implementation = 'embedded multiplier core';
     
     %multipliers
@@ -284,7 +283,9 @@ if floating_point
     if strcmp(async, 'on'), add_line(blk,'bus_expand1/3','dvalid/1'); end
     
 else
-    %multipliers
+    % Static coeff_gen passes its sideband straight through. Include the
+    % input register counted by twiddle_coeff_0 and twiddle_coeff_1.
+    fan_latency = double(isscalar(Coeffs));
     reuse_block(blk, 'bus_mult', 'casper_library_bus/bus_mult', ...
         'n_bits_a', 'coeff_bit_width', ...
         'bin_pt_a', 'coeff_bit_width-1', 'type_a', '1', 'cmplx_a', 'on', ...
@@ -299,7 +300,8 @@ else
         'frac_width', num2str(frac_width), ... 
         'multiplier_implementation', multiplier_implementation,...
         'mult_latency', 'mult_latency', 'add_latency', 'add_latency', 'conv_latency', '0', ...
-        'max_fanout', 'max_fanout', 'fan_latency', '0', ...
+        'pipeline_cmult_en', 'off', 'pipeline_latency', '0', ...
+        'max_fanout', 'max_fanout', 'fan_latency', num2str(fan_latency), ...
         'misc', 'on', ...
         'Position', [430 66 485 364]);
 	add_line(blk,'coeff_gen/1','bus_mult/1');
@@ -370,5 +372,5 @@ clean_blocks(blk);
 fmtstr = sprintf('data=(%d,%d)\ncoeffs=(%d,%d)\n(%s,%s)', ...
     input_bit_width, bin_pt_in, coeff_bit_width, coeff_bit_width-1, quantization, overflow);
 set_param(blk, 'AttributesFormatString', fmtstr);
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});
 clog('exiting twiddle_general_init', 'trace');

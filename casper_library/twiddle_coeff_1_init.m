@@ -12,7 +12,8 @@ function twiddle_coeff_1_init(blk, varargin)
     'conv_latency', 2, ...
     'async', 'off'};
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  state_args = {'defaults', defaults, 'draw_version', 3, varargin{:}};
+  if same_state(blk, state_args{:}), return, end
   check_mask_type(blk, 'twiddle_coeff_1');
   munge_block(blk, varargin{:});
 
@@ -29,11 +30,11 @@ function twiddle_coeff_1_init(blk, varargin)
   
   %the latency here must match twiddle_general with single coefficient so that
   %latencies match when used in fft_direct
-  latency_s = '1+mult_latency+add_latency+conv_latency';
+  latency_s = '1+double(mult_latency)+double(add_latency)+double(conv_latency)';
 
   if n_inputs == 0,
     clean_blocks(blk);
-    save_state(blk, 'defaults', defaults, varargin{:});
+    save_state(blk, state_args{:});
     clog('exiting twiddle_coeff_1_init', {'trace', 'twiddle_coeff_1_init_debug'});
     return;
   end
@@ -71,11 +72,25 @@ function twiddle_coeff_1_init(blk, varargin)
           'Position', [160 191 210 269]);
   add_line(blk,'munge_in/1','bus_expand/1');
 
+  negate = [blk '/negate_real'];
+  child = getSimulinkBlockHandle(negate);
+  if child ~= -1
+    fields = get_param(child, 'MaskNames');
+    if ~all(ismember({'floating_point', 'csp_latency'}, fields))
+      if any(strcmp(fields, 'latency')) && strcmp(get_param(child, 'StaticLinkStatus'), 'inactive') && ...
+          strcmp(get_param(child, 'AncestorBlock'), 'casper_library_bus/bus_negate')
+        % The library upgrader carries the old latency expression to csp_latency.
+        update_casper_block(negate);
+      else
+        delete_block(child);
+      end
+    end
+  end
   reuse_block(blk, 'negate_real', 'casper_library_bus/bus_negate', ...
           'n_bits_in', 'repmat(input_bit_width, 1, n_inputs)', ...
           'bin_pt_in', 'bin_pt_in', ...
           'cmplx', 'off', 'misc', 'off', 'overflow', '1', ...
-          'latency', latency_s, ...
+          'floating_point', 'off', 'csp_latency', latency_s, ...
           'Position', [235 195 300 225]);
   add_line(blk,'bus_expand/1','negate_real/1', 'autorouting', 'on');
 
@@ -107,7 +122,7 @@ function twiddle_coeff_1_init(blk, varargin)
 
   clean_blocks(blk);
 
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   clog('exiting twiddle_coeff_0_init', {'trace','twiddle_coeff_1_init_debug'});
 end % twiddle_coeff_1_init
 

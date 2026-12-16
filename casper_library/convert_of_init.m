@@ -40,10 +40,6 @@
 
 function convert_of_init(blk,varargin)
 
-%disp(varargin)
-
-USE_XILINX = 1;
-
 defaults = { ...
   'drawing_revision', 2, ...
   'bit_width_i', 0, ...
@@ -54,154 +50,151 @@ defaults = { ...
   'binary_point_o', 7, ...
   'latency',2, ...
 };
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'convert_of');
-munge_block(blk, varargin{:});
 
 bit_width_i = get_var('bit_width_i', 'defaults', defaults, varargin{:});
-%data_type_i = get_var('data_type_i', 'defaults', defaults, varargin{:});
 binary_point_i = get_var('binary_point_i', 'defaults', defaults, varargin{:});
 quantization = get_var('quantization', 'defaults', defaults, varargin{:});
 overflow = get_var('overflow', 'defaults', defaults, varargin{:});
 bit_width_o = get_var('bit_width_o', 'defaults', defaults, varargin{:});
-%data_type_o = get_var('data_type_o', 'defaults', defaults, varargin{:});
 binary_point_o = get_var('binary_point_o', 'defaults', defaults, varargin{:});
 latency = get_var('latency', 'defaults', defaults, varargin{:});
 
-delete_lines(blk);
-
-%pipeline latencies
-% if we have a fair amount or more, allow final add to have latency
-
-if latency > 1, and_latency = 1;
-else and_latency = 0;
+% Reinterpret and Convert require a fixed-point width up to 4096 and
+% a nonnegative binary point no greater than the corresponding width.
+width_attr = {'scalar', 'real', 'finite', 'integer', 'nonnegative'};
+validateattributes(bit_width_i, {'numeric'}, width_attr, mfilename, 'bit_width_i');
+validateattributes(bit_width_o, {'numeric'}, width_attr, mfilename, 'bit_width_o');
+empty_format = bit_width_i == 0 || bit_width_o == 0;
+if ~empty_format
+  if bit_width_i > 4096 || bit_width_o > 4096
+    error('casper:convert_of:FormatWidth', 'Fixed-point widths must be at most 4096 bits.');
+  end
+  point_attr = {'scalar', 'real', 'finite', 'integer', 'nonnegative'};
+  validateattributes(binary_point_i, {'numeric'}, [point_attr, {'<=', double(bit_width_i)}], mfilename, 'binary_point_i');
+  validateattributes(binary_point_o, {'numeric'}, [point_attr, {'<=', double(bit_width_o)}], mfilename, 'binary_point_o');
 end
 
-if bit_width_i == 0 | bit_width_o == 0,
+state_args = {'defaults', defaults, 'draw_version', 3, varargin{:}};
+if same_state(blk, state_args{:}), return, end
+munge_block(blk, varargin{:});
+delete_lines(blk);
+
+if empty_format
   clean_blocks(blk);
   set_param(blk, 'AttributesFormatString', '');
-  save_state(blk, 'defaults', defaults, varargin{:});
+  save_state(blk, state_args{:});
   return;
 end
 
-% Use double arithmetic for format differences and signed MSB-relative offsets.
-bit_width_i = double(bit_width_i);
-binary_point_i = double(binary_point_i);
-bit_width_o = double(bit_width_o);
-binary_point_o = double(binary_point_o);
+% The saved mask uses a lower-case spelling of Even Values and displays Error.
+if strcmpi(quantization, 'Round  (unbiased: Even Values)')
+  quantization = 'Round  (unbiased: Even Values)';
+elseif strcmpi(quantization, 'Truncate')
+  quantization = 'Truncate';
+end
+if strcmpi(overflow, 'Error') || strcmpi(overflow, 'Flag as error')
+  overflow = 'Flag as error';
+elseif strcmpi(overflow, 'Wrap')
+  overflow = 'Wrap';
+elseif strcmpi(overflow, 'Saturate')
+  overflow = 'Saturate';
+end
 
-%input and output ports
 reuse_block(blk, 'din', 'built-in/inport', 'Port', '1', 'Position', [50 108 80 122]);
-reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', 'Position', [415 108 445 122]);
-reuse_block(blk, 'of', 'built-in/outport', 'Port', '2', 'Position', [415 188 445 202]);
+reuse_block(blk, 'dout', 'built-in/outport', 'Port', '1', 'Position', [530 108 560 122]);
+reuse_block(blk, 'of', 'built-in/outport', 'Port', '2', 'Position', [530 188 560 202]);
 
-%draw convert block
-
-% First delete the convert block that exists so that it can be changed from a
-% Xilnix convert block to a CASPER convert block.
-%
-% It would probably be better to simply change the convert_of block in
-% casper_library_misc.mdl to use CASPER converts explicitly, but changing
-% the .mdl file is riskier in that it could lead to merges that tend not to
-% be pleasant.
-conv_blk = find_system(blk, ...
-	'LookUnderMasks','all', 'FollowLinks','on', ...
-	'SearchDepth',1, 'Name','convert');
-if ~isempty(conv_blk)
-	delete_block(conv_blk{1});
-end
-
-%if within the capabilities of CASPER convert
-if USE_XILINX==0 && binary_point_i >= binary_point_o,
-  reuse_block(blk, 'convert', 'casper_library_misc/convert', ...
-    'bin_pt_in', 'binary_point_i', ...
-    'n_bits_out', 'bit_width_o', ...
-    'bin_pt_out', 'binary_point_o', ...
-    'quantization', quantization, ...
-    'overflow', overflow, ...
-    'csp_latency', 'csp_latency', ...
-    'implementation', '2', ...
-    'Position', [275 100 320 130]);
-else, %use Xilinx convert
-  if strcmp(quantization, 'Round  (unbiased: even values)')
-    quantization = 'Round  (unbiased: Even Values)';
-  end
-  if strcmp(overflow, 'Error')
-    overflow = 'Flag as error';
-  end
-  reuse_block(blk, 'convert', 'xbsIndex_r4/Convert', ...
-    'arith_type', 'Signed  (2''s comp)', ...
-    'n_bits', 'bit_width_o', ...
-    'bin_pt', 'binary_point_o', ...
-    'quantization', quantization, ...
-    'overflow', overflow, ...
-    'latency', num2str(latency), ...
-    'pipeline', 'on', ...
-    'Position', [275 100 320 130]);
-end
-
-%join input port to convert to output port
-add_line(blk, 'din/1', 'convert/1'); 
+signed_type = 'Signed  (2''s comp)';
+constant_type = 'Signed (2''s comp)';
+reuse_block(blk, 'convert', 'xbsIndex_r4/Convert', ...
+  'arith_type', signed_type, 'n_bits', num2str(bit_width_o), 'bin_pt', num2str(binary_point_o), ...
+  'quantization', quantization, 'overflow', overflow, ...
+  'latency', num2str(latency), 'pipeline', 'on', ...
+  'Position', [275 100 320 130]);
+add_line(blk, 'din/1', 'convert/1');
 add_line(blk, 'convert/1', 'dout/1');
 
-%only care about bits above binary point
-wb_lost = max((bit_width_i - binary_point_i) - (bit_width_o - binary_point_o),0);
+shift = double(binary_point_o) - double(binary_point_i);
+wb_lost = double(bit_width_i) - double(bit_width_o) + shift;
+of_source = 'din/1';
+of_latency = latency;
 
-%for case where no overflow issues
-if wb_lost == 0,
-	reuse_block(blk, 'never', 'xbsIndex_r4/Constant', ...
-            'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
-            'const','0', 'explicit_period', 'on', 'period', '1', ...
-	    'Position', [315 182 370 208]);
-	add_line(blk, 'never/1','of/1');
+if shift < 0 && ~strcmp(quantization, 'Truncate')
+  % Keep a carry bit for rounding. Two bits cover rounding to -1, 0 or 1
+  % when the shift discards even the original sign bit.
+  rounded_width = max(2, double(bit_width_i) + shift + 1);
+  wb_lost = rounded_width - double(bit_width_o);
+  if wb_lost > 0
+    reuse_block(blk, 'signed_input', 'xbsIndex_r4/Reinterpret', ...
+      'force_arith_type', 'on', 'arith_type', signed_type, ...
+      'force_bin_pt', 'on', 'bin_pt', num2str(binary_point_i), ...
+      'Position', [105 185 150 205]);
+    reuse_block(blk, 'rounded', 'xbsIndex_r4/Convert', ...
+      'arith_type', signed_type, 'n_bits', num2str(rounded_width), 'bin_pt', num2str(binary_point_o), ...
+      'quantization', quantization, 'overflow', 'Wrap', ...
+      'latency', num2str(latency), 'pipeline', 'on', ...
+      'Position', [175 185 220 205]);
+    add_line(blk, 'din/1', 'signed_input/1');
+    add_line(blk, 'signed_input/1', 'rounded/1');
+    of_source = 'rounded/1';
+    of_latency = 0;
+  end
+end
+
+if wb_lost <= 0
+  reuse_block(blk, 'never', 'xbsIndex_r4/Constant', ...
+    'gui_display_data_type', 'Boolean', 'arith_type', 'Boolean', ...
+    'const', '0', 'explicit_period', 'on', 'period', '1', ...
+    'Position', [415 182 470 208]);
+  add_line(blk, 'never/1', 'of/1');
 else
-	%draw 'and' blocks \
-	%2's complement numbers have overflow if most sig bits to be discarded
-	%are different (i.e not all 1's or all 0's)
-	reuse_block(blk, 'all_0s', 'xbsIndex_r4/Logical', ...
-		'precision','Full', ...
-		'inputs', num2str(wb_lost+1), ...
-		'latency', num2str(latency-and_latency), ...
-		'logical_function', 'NAND', ...
-		'Position', [275 185 320 185+(wb_lost+1)*20] );
+  reuse_block(blk, 'zero', 'xbsIndex_r4/Constant', ...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', constant_type, ...
+    'const', '0', 'n_bits', '2', 'bin_pt', '0', 'Position', [305 223 345 243]);
 
-	reuse_block(blk, 'all_1s', 'xbsIndex_r4/Logical', ...
-		'precision','Full', ...
-		'inputs', num2str(wb_lost+1), ...
-		'latency', num2str(latency-and_latency), ...
-		'logical_function', 'NAND', ...
-		'Position', [275 185+(wb_lost+2)*20 320 185+(wb_lost+2)*20+(wb_lost+1)*20] );
-	
-    %draw slice blocks and inversion blocks
-	for i = 1:(wb_lost+1),
-		reuse_block(blk, ['slice',num2str(i)], 'xbsIndex_r4/Slice', ...
-		'boolean_output','on', 'mode', 'Upper Bit Location + Width', ...
-		'bit1', num2str(-1*(i-1)), 'base1', 'MSB of Input', ...
-		'Position', [140 134+i*50 175 156+i*50]);
-		
-        add_line(blk, 'din/1', ['slice',num2str(i),'/1']);
-		add_line(blk, ['slice',num2str(i),'/1'], ['all_1s','/',num2str(i)]);
+  if shift >= bit_width_o
+    % All destination bits are implicit zeros. Only a zero input can fit.
+    reuse_block(blk, 'raw_input', 'xbsIndex_r4/Reinterpret', ...
+      'force_arith_type', 'on', 'arith_type', signed_type, ...
+      'force_bin_pt', 'on', 'bin_pt', '0', 'Position', [245 185 280 205]);
+    reuse_block(blk, 'nonzero', 'xbsIndex_r4/Relational', ...
+      'mode', 'a!=b', 'latency', num2str(of_latency), 'Position', [415 182 470 208]);
+    add_line(blk, 'din/1', 'raw_input/1');
+    add_line(blk, 'raw_input/1', 'nonzero/1');
+    add_line(blk, 'zero/1', 'nonzero/2');
+    add_line(blk, 'nonzero/1', 'of/1');
+  else
+    % The high field includes the retained sign bit. Fitting the signed
+    % destination is equivalent to this field lying between -1 and 0.
+    reuse_block(blk, 'high_bits', 'xbsIndex_r4/Slice', ...
+      'mode', 'Upper Bit Location + Width', 'bit1', '0', 'base1', 'MSB of Input', ...
+      'nbits', num2str(wb_lost+1), 'Position', [245 185 280 205]);
+    reuse_block(blk, 'signed_high', 'xbsIndex_r4/Reinterpret', ...
+      'force_arith_type', 'on', 'arith_type', signed_type, ...
+      'force_bin_pt', 'on', 'bin_pt', '0', 'Position', [305 185 345 205]);
+    add_line(blk, of_source, 'high_bits/1');
+    add_line(blk, 'high_bits/1', 'signed_high/1');
 
-		reuse_block(blk, ['invert',num2str(i)], 'xbsIndex_r4/Inverter', ...
-                  'latency', '0', ...
-		  'Position', [200 134+i*50 235 156+i*50]);
-        
-        add_line(blk, ['slice',num2str(i),'/1'], ['invert',num2str(i),'/1']);
-        add_line(blk, ['invert',num2str(i),'/1'], ['all_0s','/',num2str(i)]);
+    reuse_block(blk, 'minus_one', 'xbsIndex_r4/Constant', ...
+      'gui_display_data_type', 'Fixed-point', 'arith_type', constant_type, ...
+      'const', '-1', 'n_bits', '2', 'bin_pt', '0', 'Position', [305 260 345 280]);
+    reuse_block(blk, 'too_high', 'xbsIndex_r4/Relational', ...
+      'mode', 'a>b', 'latency', '0', 'Position', [370 205 405 240]);
+    reuse_block(blk, 'too_low', 'xbsIndex_r4/Relational', ...
+      'mode', 'a<b', 'latency', '0', 'Position', [370 245 405 280]);
+    add_line(blk, 'signed_high/1', 'too_high/1');
+    add_line(blk, 'signed_high/1', 'too_low/1');
+    add_line(blk, 'zero/1', 'too_high/2');
+    add_line(blk, 'minus_one/1', 'too_low/2');
 
-	end
-
-	reuse_block(blk, 'and', 'xbsIndex_r4/Logical', ...
-		'precision','Full', ...
-		'inputs', '2', ...
-		'latency', num2str(and_latency), ...
-		'logical_function', 'AND', ...
-		'Position', [350 185 390 220] );
-
-	add_line(blk, 'all_0s/1', 'and/1'); 
-	add_line(blk, 'all_1s/1', 'and/2');
-
-    add_line(blk, 'and/1', 'of/1'); 
+    reuse_block(blk, 'overflow', 'xbsIndex_r4/Logical', ...
+      'precision', 'Full', 'inputs', '2', 'logical_function', 'OR', ...
+      'latency', num2str(of_latency), 'Position', [445 215 485 260]);
+    add_line(blk, 'too_high/1', 'overflow/1');
+    add_line(blk, 'too_low/1', 'overflow/2');
+    add_line(blk, 'overflow/1', 'of/1');
+  end
 end
 
 clean_blocks(blk);
@@ -209,4 +202,4 @@ clean_blocks(blk);
 fmtstr = sprintf('[%d,%d]->[%d,%d]', bit_width_i, binary_point_i, bit_width_o, binary_point_o);
 set_param(blk, 'AttributesFormatString', fmtstr);
 
-save_state(blk, 'defaults', defaults, varargin{:});
+save_state(blk, state_args{:});

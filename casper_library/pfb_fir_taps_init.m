@@ -50,17 +50,17 @@ function pfb_fir_taps_init(blk, varargin)
   
   check_mask_type(blk, 'pfb_fir_taps');
 
-  state_args = {'defaults', defaults, 'drawing_version', 3, varargin{:}};
+  state_args = {'defaults', defaults, 'draw_version', 5, 'drawing_version', 3, varargin{:}};
   if same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
-  n_streams                   = get_var('n_streams', 'defaults', defaults, varargin{:});
-  n_inputs                    = get_var('n_inputs', 'defaults', defaults, varargin{:});
-  pfb_size                    = get_var('pfb_size', 'defaults', defaults, varargin{:});
-  n_taps                      = get_var('n_taps', 'defaults', defaults, varargin{:});
-  n_bits_data                 = get_var('n_bits_data', 'defaults', defaults, varargin{:});
-  n_bits_coeff                = get_var('n_bits_coeff', 'defaults', defaults, varargin{:});
-  bin_pt_coeff                = get_var('bin_pt_coeff', 'defaults', defaults, varargin{:});
+  n_streams                   = double(get_var('n_streams', 'defaults', defaults, varargin{:}));
+  n_inputs                    = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
+  pfb_size                    = double(get_var('pfb_size', 'defaults', defaults, varargin{:}));
+  n_taps                      = double(get_var('n_taps', 'defaults', defaults, varargin{:}));
+  n_bits_data                 = double(get_var('n_bits_data', 'defaults', defaults, varargin{:}));
+  n_bits_coeff                = double(get_var('n_bits_coeff', 'defaults', defaults, varargin{:}));
+  bin_pt_coeff                = double(get_var('bin_pt_coeff', 'defaults', defaults, varargin{:}));
   complex                     = get_var('complex', 'defaults', defaults, varargin{:});
   floating_point              = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type                  = get_var('float_type', 'defaults', defaults, varargin{:});
@@ -69,9 +69,9 @@ function pfb_fir_taps_init(blk, varargin)
   fixed_float_latency      = get_var('fixed_float_latency', 'defaults', defaults, varargin{:});  
   async                       = get_var('async', 'defaults', defaults, varargin{:});
   mult_latency                = get_var('mult_latency', 'defaults', defaults, varargin{:});
-  add_latency                 = get_var('add_latency', 'defaults', defaults, varargin{:});
-  bram_latency                = get_var('bram_latency', 'defaults', defaults, varargin{:});
-  fan_latency                 = get_var('fan_latency', 'defaults', defaults, varargin{:});
+  add_latency                 = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+  bram_latency                = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+  fan_latency                 = double(get_var('fan_latency', 'defaults', defaults, varargin{:}));
   multiplier_implementation   = get_var('multiplier_implementation', 'defaults', defaults, varargin{:});
   bram_optimization           = get_var('bram_optimization', 'defaults', defaults, varargin{:});
 
@@ -82,36 +82,23 @@ function pfb_fir_taps_init(blk, varargin)
   n_outputs = (2^n_inputs)*n_streams;
   phase_bits = pfb_size - n_inputs;
 
-  % A child mask can fail before the outputs are reconnected.
-  previous = get_param(blk, 'UserData');
-  if isstruct(previous) && isfield(previous, 'state'),
-    previous.state = [];
-    set_param(blk, 'UserData', previous);
-  end
-  delete_lines(blk);
-  
-  
-  % sanity check for old block that has not been updated for floating point
-  if (strcmp(floating_point, 'on'))  
-    floating_point = 1;
-  else
-    if(floating_point ~= 1)
-        floating_point = 0;
-    end
-  end
+  floating_point = strcmp(floating_point, 'on') || ...
+    ((isnumeric(floating_point) || islogical(floating_point)) && isscalar(floating_point) && floating_point == 1);
 
-  % Check for floating point
-  if (floating_point == 1)
+  if floating_point
       float_en = 'on';
       
-      if float_type == 2
+      if strcmp(float_type, 'custom') || isequal(float_type, 2)
           float_type_sel = 'custom';
-
+          coeff_float_type = 'Custom';
       else
           float_type_sel = 'single';
+          coeff_float_type = 'Single';
           exp_width = 8;
           frac_width = 24;
       end
+      % The public floating mask disables n_bits_data and may still hold 8.
+      n_bits_data = double(exp_width) + double(frac_width);
   else
       float_en = 'off';  
       float_type_sel = 'single';
@@ -121,6 +108,14 @@ function pfb_fir_taps_init(blk, varargin)
   end
   
 
+  % A child mask can fail before the outputs are reconnected.
+  previous = get_param(blk, 'UserData');
+  if isstruct(previous) && isfield(previous, 'state'),
+    previous.state = [];
+    set_param(blk, 'UserData', previous);
+  end
+  delete_lines(blk);
+
   %default empty block for storage in library
   if n_taps == 0 | n_streams == 0,
     clean_blocks(blk);
@@ -129,6 +124,8 @@ function pfb_fir_taps_init(blk, varargin)
     clog('exiting pfb_fir_taps_init','trace');
     return;
   end
+
+  reduction_latency = nextpow2(n_taps) * add_latency;
 
   % sync
 
@@ -155,7 +152,7 @@ function pfb_fir_taps_init(blk, varargin)
   
   
   reuse_block(blk, 'dsync2', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-    'latency', num2str(ceil(log2(n_taps))*add_latency), 'Position', [925 40 960 60]);
+    'latency', num2str(reduction_latency), 'Position', [925 40 960 60]);
   add_line(blk, 'dsync1/1', 'dsync2/1');
   
   reuse_block(blk, 'sync_out', 'built-in/Outport', 'Port', '1', 'Position', [1065 43 1095 57]);
@@ -204,7 +201,7 @@ function pfb_fir_taps_init(blk, varargin)
 
     
     reuse_block(blk, 'den2', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-      'latency', num2str(ceil(log2(n_taps))*add_latency), 'Position', [925 95 960 115]);
+      'latency', num2str(reduction_latency), 'Position', [925 95 960 115]);
     add_line(blk, 'den1/1', 'den2/1');
 
   end
@@ -216,7 +213,7 @@ function pfb_fir_taps_init(blk, varargin)
   end
 
   reuse_block(blk, 'sync_delay', delay_type , ...
-          'DelayLen', '(2^(pfb_size-n_inputs))*(n_taps-1)', ...
+          'DelayLen', num2str((2^(pfb_size-n_inputs))*(n_taps-1)), ...
           'Position', [240 13 290 82]);
   add_line(blk, 'sync/1', 'sync_delay/1');
   add_line(blk, 'sync_delay/1', 'dsync0/1');
@@ -226,6 +223,7 @@ function pfb_fir_taps_init(blk, varargin)
 
   % tap data delays
 
+  components_per_tap = mult_factor*n_outputs;
   mult_data = 'ddin/1';
   if phase_bits == 0,
     % The next accepted sample can arrive before a RAM feedback write.
@@ -236,7 +234,7 @@ function pfb_fir_taps_init(blk, varargin)
   else
     add_line(blk, 'din/1', 'ddin/1');
     reuse_block(blk, 'youngest', 'xbsIndex_r4/Slice', ...
-            'nbits', ['(', num2str(mult_factor), '*n_bits_data)*(n_taps-2)*(2^n_inputs)*n_streams'], ...
+            'nbits', num2str(n_bits_data*components_per_tap*(n_taps-2)), ...
             'mode', 'Upper Bit Location + Width', 'bit1', '0', 'base1', 'MSB of Input', ...
             'Position', [160 341 190 359]);
 
@@ -309,19 +307,18 @@ function pfb_fir_taps_init(blk, varargin)
   
   if (floating_point == 1)
 
-    %multipliers
+      % Each complex input has two packed physical components.
+      n_components = components_per_tap*n_taps;
       reuse_block(blk, 'bus_mult', 'casper_library_bus/bus_mult', ...
-        'n_bits_a', mat2str(repmat(n_bits_data, 1, mult_factor*n_outputs*n_taps)), ...
-        'bin_pt_a', num2str(n_bits_data-1), 'type_a', '1', 'cmplx_a', 'off', ...
-        'n_bits_b', mat2str(repmat(n_bits_coeff, 1, mult_factor*n_outputs*n_taps)), ...
-        'bin_pt_b', num2str(bin_pt_coeff), 'type_b', '1', 'cmplx_b', 'off', ...
-        'n_bits_out', 'n_bits_data+n_bits_coeff', 'bin_pt_out', 'n_bits_data-1+bin_pt_coeff', 'type_out', '1', ...
+        'n_bits_a', num2str(n_bits_data), 'bin_pt_a', '0', 'type_a', '0', 'cmplx_a', 'off', ...
+        'n_bits_b', num2str(n_bits_data), 'bin_pt_b', '0', 'type_b', '0', 'cmplx_b', 'off', ...
+        'n_bits_out', num2str(n_bits_data), 'bin_pt_out', '0', 'type_out', '0', ...
         'floating_point', float_en, ...
         'float_type', float_type_sel, ...
         'exp_width', num2str(exp_width), ...
         'frac_width', num2str(frac_width), ...
-        'input_vec_a', num2str(n_taps*2^(n_inputs)*n_streams), ...
-        'input_vec_b', num2str(n_taps*2^(n_inputs)*n_streams), ...
+        'input_vec_a', num2str(n_components), ...
+        'input_vec_b', num2str(n_components), ...
         'quantization', '0', 'overflow', '0', ...
         'mult_latency', 'mult_latency', 'add_latency', '0', 'conv_latency', '0', ...
         'max_fanout', '1', 'fan_latency', '0', ...
@@ -339,36 +336,47 @@ function pfb_fir_taps_init(blk, varargin)
 
       
 
-      reuse_block(blk, 'coeff_float_conv', 'casper_library_misc/fixed_to_float', ...
-        'float_type', float_type_sel, ...
-        'n_bits_in', num2str(n_bits_coeff), ...
-        'bin_pt', num2str(bin_pt_coeff), ...
-        'num_vec', num2str(n_taps*2^(n_inputs)*n_streams), ...
-        'csp_latency', num2str(fixed_float_latency), ...
-        'Position', [800 455 850 455+(n_taps*20)]);
-      add_line(blk, 'dcoeffs/1', 'coeff_float_conv/1'); 
-      add_line(blk, 'coeff_float_conv/1', 'bus_mult/2');           
-          
-      %add_line(blk, 'dcoeffs/1', 'bus_mult/2');      
-      
+      % Split and repack in the same component order used by the multiplier.
+      reuse_block(blk, 'coeff_split', 'casper_library_flow_control/bus_expand', ...
+        'mode', 'divisions of equal size', 'outputNum', num2str(n_components), ...
+        'outputWidth', num2str(n_bits_coeff), 'outputBinaryPt', num2str(bin_pt_coeff), ...
+        'outputArithmeticType', '1', ...
+        'show_format', 'on', 'outputToWorkspace', 'off', 'outputToModelAsWell', 'on', ...
+        'Position', [480 540 530 540+25*n_components]);
+      reuse_block(blk, 'coeff_bus', 'casper_library_flow_control/bus_create', ...
+        'inputNum', num2str(n_components), 'Position', [690 540 740 540+25*n_components]);
+      add_line(blk, 'dcoeffs/1', 'coeff_split/1');
+
+      for component = 1:n_components
+          conv_name = sprintf('coeff_conv%d', component);
+          port = num2str(component);
+          y = 540 + 25*(component-1);
+          reuse_block(blk, conv_name, 'xbsIndex_r4/Convert', ...
+            'arith_type', 'Floating-point', 'float_type', coeff_float_type, ...
+            'exp_bits', num2str(exp_width), 'fraction_bits', num2str(frac_width), ...
+            'latency', num2str(fixed_float_latency), 'Position', [585 y 625 y+20]);
+          add_line(blk, ['coeff_split/', port], [conv_name, '/1']);
+          add_line(blk, [conv_name, '/1'], ['coeff_bus/', port]);
+      end
+      add_line(blk, 'coeff_bus/1', 'bus_mult/2');
 
       reuse_block(blk, 'tap_split', 'casper_library_flow_control/bus_expand', ...
         'mode', 'divisions of equal size', ...
         'outputNum', num2str(n_taps), ...
-        'outputWidth', num2str(mult_factor*n_outputs*(frac_width+exp_width)), ...
+        'outputWidth', num2str(components_per_tap*n_bits_data), ...
         'outputBinaryPt', '0', 'outputArithmeticType', '0', ...
         'Position', [800 455 850 455+(n_taps*20)]);
       add_line(blk, 'bus_mult/1', 'tap_split/1');      
       
       reuse_block(blk, 'bus_adder_tree', 'casper_library_bus/bus_adder_tree', ...
         'n_busses', num2str(n_taps), ...
-        'n_bits', mat2str(repmat(frac_width+exp_width, 1, mult_factor*n_outputs)), ...
+        'n_bits', mat2str(repmat(n_bits_data, 1, components_per_tap)), ...
         'bin_pts', num2str(0), 'dtypes', '0', ...
         'floating_point', float_en, ...
         'float_type', float_type_sel, ...
         'exp_width', num2str(exp_width), ...
         'frac_width', num2str(frac_width), ... 
-        'num_float_vec', num2str(n_outputs), ...
+        'num_float_vec', num2str(mult_factor*n_outputs), ...
         'add_latency', num2str(add_latency), 'misc', 'off', ...
         'first_stage_hdl', 'on', 'adder_imp', 'Behavioral', ...
         'Position', [914 455 964 455+(n_taps*20)]); 
@@ -383,7 +391,7 @@ function pfb_fir_taps_init(blk, varargin)
         'bin_pt_a', num2str(n_bits_data-1), 'type_a', '1', 'cmplx_a', 'off', ...
         'n_bits_b', mat2str(repmat(n_bits_coeff, 1, mult_factor*n_outputs*n_taps)), ...
         'bin_pt_b', num2str(bin_pt_coeff), 'type_b', '1', 'cmplx_b', 'off', ...
-        'n_bits_out', 'n_bits_data+n_bits_coeff', 'bin_pt_out', 'n_bits_data-1+bin_pt_coeff', 'type_out', '1', ...
+        'n_bits_out', num2str(n_bits_data+n_bits_coeff), 'bin_pt_out', num2str(n_bits_data-1+bin_pt_coeff), 'type_out', '1', ...
         'floating_point', float_en, ...
         'float_type', float_type_sel, ...
         'exp_width', num2str(exp_width), ...

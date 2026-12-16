@@ -53,15 +53,15 @@ function pfb_fir_generic_init(blk, varargin)
   
   check_mask_type(blk, 'pfb_fir_generic');
 
-  state_args = {'defaults', defaults, 'drawing_version', 1, varargin{:}};
+  state_args = {'defaults', defaults, 'draw_version', 4, 'drawing_version', 1, varargin{:}};
   if same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
-  n_streams                   = get_var('n_streams', 'defaults', defaults, varargin{:});
-  PFBSize                     = get_var('PFBSize', 'defaults', defaults, varargin{:});
-  TotalTaps                   = get_var('TotalTaps', 'defaults', defaults, varargin{:});
+  n_streams                   = double(get_var('n_streams', 'defaults', defaults, varargin{:}));
+  PFBSize                     = double(get_var('PFBSize', 'defaults', defaults, varargin{:}));
+  TotalTaps                   = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
   WindowType                  = get_var('WindowType', 'defaults', defaults, varargin{:});
-  n_inputs                    = get_var('n_inputs', 'defaults', defaults, varargin{:});
+  n_inputs                    = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
   complex                     = get_var('complex', 'defaults', defaults, varargin{:});
   BitWidthIn                  = get_var('BitWidthIn', 'defaults', defaults, varargin{:});
   BitWidthOut                 = get_var('BitWidthOut', 'defaults', defaults, varargin{:});
@@ -106,7 +106,7 @@ function pfb_fir_generic_init(blk, varargin)
   if floating_point == 1
       float_en = 'on';
       
-      if float_type == 2
+      if strcmp(float_type, 'custom') || isequal(float_type, 2)
           float_type_sel = 'custom';
 
       else
@@ -196,10 +196,15 @@ function pfb_fir_generic_init(blk, varargin)
 
   
   if (floating_point == 1)
+      BitWidthIn = double(exp_width) + double(frac_width);
+      outputWidth = BitWidthIn;
+      if strcmp(complex, 'on')
+          outputWidth = 2*outputWidth;
+      end
       reuse_block(blk, 'bus_expand', 'casper_library_flow_control/bus_expand', ...
               'mode', 'divisions of equal size', ...
               'outputNum', num2str(n_inputs_total), ...
-              'outputWidth', num2str(exp_width + frac_width), ...
+              'outputWidth', num2str(outputWidth), ...
               'outputBinaryPt', num2str(0), ...
               'outputArithmeticType', num2str(0), ...
               'Position', [1025 yoff-15 1075 yoff+((n_inputs_total-1)*yinc)+15]);
@@ -277,10 +282,6 @@ function pfb_fir_generic_init(blk, varargin)
           'Position', [500 199 550 231]);
   add_line(blk, 'pfb_fir_coeff_gen/3', 'coeff_munge/1');
 
-  
-  if (floating_point == 1)
-      BitWidthIn = exp_width + frac_width;
-  end
   
   reuse_block(blk, 'pfb_fir_taps', 'casper_library_pfbs/pfb_fir_taps', ...
           'n_streams', num2str(n_streams), ...
@@ -363,7 +364,7 @@ function pfb_fir_generic_init(blk, varargin)
       add_line(blk, 'pfb_fir_taps/1',  'sync_out/1'); 
   else
       reuse_block(blk, 'sync_delay','xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-        'latency', 'conv_latency', 'Position', [925 52 955 68]);
+        'latency', num2str(conv_latency), 'Position', [925 52 955 68]);
       add_line(blk, 'pfb_fir_taps/1', 'sync_delay/1');      
       
       reuse_block(blk, 'sync_out', 'built-in/Outport', 'Port', '1', 'Position', [1155 52 1185 68]);
@@ -389,7 +390,7 @@ function pfb_fir_generic_init(blk, varargin)
         add_line(blk, 'pfb_fir_taps/3', 'dvalid/1');
     else
         reuse_block(blk, 'den', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
-          'latency', 'conv_latency', 'Position', [925 162 955 178]);
+          'latency', num2str(conv_latency), 'Position', [925 162 955 178]);
         add_line(blk, 'pfb_fir_taps/3', 'den/1');      
 
         reuse_block(blk, 'dvalid', 'built-in/Outport', 'Port', num2str(2+n_inputs_total), ...
