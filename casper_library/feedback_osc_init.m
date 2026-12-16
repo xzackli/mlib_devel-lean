@@ -5,6 +5,7 @@ function feedback_osc_init(blk, varargin)
 
   % Set default vararg values.
   defaults = { ...
+    'drawing_version', 4, ...
     'n_bits', 18, ...           %reference and output resolution
     'n_bits_rotation', 25, ...  %rotation vector resolution DSP48Es can do 25x18 multiplies
     'phase_initial', 0, ...
@@ -39,8 +40,6 @@ function feedback_osc_init(blk, varargin)
   add_latency             = get_var('add_latency','defaults', defaults, varargin{:});
   conv_latency            = get_var('conv_latency','defaults', defaults, varargin{:});
   quantization            = get_var('quantization','defaults', defaults, varargin{:});
-  mux_latency = 2;
-  working_vals_latency = 2;
   async                   = get_var('async','defaults', defaults, varargin{:});
   misc                    = get_var('misc','defaults', defaults, varargin{:});
 
@@ -77,31 +76,17 @@ function feedback_osc_init(blk, varargin)
     ref_values_bits = 1;
   end
 
-  %worst case latency through complex multiplier path
-  wcl = 1 + working_vals_latency + (1+mult_latency)+add_latency+conv_latency+mux_latency;
-  %round up to nearest power of 2
-  wcl_bits = ceil(log2(wcl));
-
-  %pointless using this block if generating the same size sinusoid as lookup, will give error when trying to 
-  %slice 0 bits
-  if (wcl_bits + ref_values_bits) >= phase_steps_bits,
-    %decrease various latencies 
-    mux_latency = 1; working_vals_latency = 1; add_latency = 1;
-    
-    wcl = 1 + working_vals_latency + (1+mult_latency)+add_latency+conv_latency+mux_latency;
-    %round up to nearest power of 2
-    wcl_bits = ceil(log2(wcl));
-    
-    if (wcl_bits + ref_values_bits) >= phase_steps_bits,
-      clog('The number of calibration values requested is the same or larger than the number of output values requested',{log_group, 'error'});
-      error('feedback_osc_init: The number of calibration values requested is the same or larger than the number of output values requested');
-    end
-  end
+  [wcl, mux_latency, working_vals_latency, add_latency, wcl_bits, feasible] = ...
+    feedback_osc_timing(phase_steps_bits, ref_values_bits, bram_latency, ...
+        mult_latency, add_latency, conv_latency, n_bits, n_bits_rotation);
 
   max_bram_latency = wcl - mux_latency;
   if bram_latency > max_bram_latency
     error('feedback_osc_init:InvalidBramLatency', ...
       'The BRAM latency must not exceed %d clocks for this configuration.', max_bram_latency);
+  end
+  if ~feasible
+    error('feedback_osc_init: The coefficient count, packed reference width or ROM latency does not fit the oscillator.');
   end
 
   munge_block(blk, varargin{:});

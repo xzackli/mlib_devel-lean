@@ -60,6 +60,7 @@ function butterfly_direct_init(blk, varargin)
 
   % Set default vararg values.
   defaults = { ...
+      'drawing_version', 6, ...
       'n_inputs', 1, ...
       'biplex', 'on', ...
       'FFTSize', 6, ...
@@ -70,7 +71,7 @@ function butterfly_direct_init(blk, varargin)
       'bin_pt_in', 17, ...
       'bitgrowth', 'off', ...
       'downshift', 'off', ...
-      'floating_point', 'off', ...
+      'floating_point', false, ...
       'float_type', 'single', ...
       'exp_width', 6, ...
       'frac_width', 25, ...  
@@ -106,40 +107,37 @@ function butterfly_direct_init(blk, varargin)
   % Verify that this is the right mask for the block.
   check_mask_type(blk, 'butterfly_direct');
 
-  % Disable link if state changes from default.
-  munge_block(blk, varargin{:});
-
-  % Retrieve values from mask fields.
-  n_inputs          = get_var('n_inputs', 'defaults', defaults, varargin{:});
+  % Only widen local operands. Keep the original mask classes in state_args.
+  n_inputs          = double(get_var('n_inputs', 'defaults', defaults, varargin{:}));
   biplex            = get_var('biplex', 'defaults', defaults, varargin{:});
-  FFTSize           = get_var('FFTSize', 'defaults', defaults, varargin{:});
-  Coeffs            = get_var('Coeffs', 'defaults', defaults, varargin{:});
-  StepPeriod        = get_var('StepPeriod', 'defaults', defaults, varargin{:});
-  coeff_bit_width   = get_var('coeff_bit_width', 'defaults', defaults, varargin{:});
-  input_bit_width   = get_var('input_bit_width', 'defaults', defaults, varargin{:});
-  bin_pt_in         = get_var('bin_pt_in', 'defaults', defaults, varargin{:});
+  FFTSize           = double(get_var('FFTSize', 'defaults', defaults, varargin{:}));
+  Coeffs            = double(get_var('Coeffs', 'defaults', defaults, varargin{:}));
+  StepPeriod        = double(get_var('StepPeriod', 'defaults', defaults, varargin{:}));
+  coeff_bit_width   = double(get_var('coeff_bit_width', 'defaults', defaults, varargin{:}));
+  input_bit_width   = double(get_var('input_bit_width', 'defaults', defaults, varargin{:}));
+  bin_pt_in         = double(get_var('bin_pt_in', 'defaults', defaults, varargin{:}));
   bitgrowth         = get_var('bitgrowth', 'defaults', defaults, varargin{:});
   downshift         = get_var('downshift', 'defaults', defaults, varargin{:});
   floating_point    = get_var('floating_point', 'defaults', defaults, varargin{:});
   float_type        = get_var('float_type', 'defaults', defaults, varargin{:});
-  exp_width         = get_var('exp_width', 'defaults', defaults, varargin{:});
-  frac_width        = get_var('frac_width', 'defaults', defaults, varargin{:});  
+  exp_width         = double(get_var('exp_width', 'defaults', defaults, varargin{:}));
+  frac_width        = double(get_var('frac_width', 'defaults', defaults, varargin{:}));
   async             = get_var('async', 'defaults', defaults, varargin{:});
-  bram_latency      = get_var('bram_latency', 'defaults', defaults, varargin{:});
-  add_latency       = get_var('add_latency', 'defaults', defaults, varargin{:});
-  mult_latency      = get_var('mult_latency', 'defaults', defaults, varargin{:});
-  conv_latency      = get_var('conv_latency', 'defaults', defaults, varargin{:});
-  add_pipe_latency  = get_var('add_pipe_latency', 'defaults', defaults, varargin{:});
-  mult_pipe_latency = get_var('mult_pipe_latency', 'defaults', defaults, varargin{:});  
+  bram_latency      = double(get_var('bram_latency', 'defaults', defaults, varargin{:}));
+  add_latency       = double(get_var('add_latency', 'defaults', defaults, varargin{:}));
+  mult_latency      = double(get_var('mult_latency', 'defaults', defaults, varargin{:}));
+  conv_latency      = double(get_var('conv_latency', 'defaults', defaults, varargin{:}));
+  add_pipe_latency  = double(get_var('add_pipe_latency', 'defaults', defaults, varargin{:}));
+  mult_pipe_latency = double(get_var('mult_pipe_latency', 'defaults', defaults, varargin{:}));
   quantization      = get_var('quantization', 'defaults', defaults, varargin{:});
   overflow          = get_var('overflow', 'defaults', defaults, varargin{:});
-  coeffs_bit_limit  = get_var('coeffs_bit_limit', 'defaults', defaults, varargin{:});
+  coeffs_bit_limit  = double(get_var('coeffs_bit_limit', 'defaults', defaults, varargin{:}));
   coeff_sharing     = get_var('coeff_sharing', 'defaults', defaults, varargin{:});
   coeff_decimation  = get_var('coeff_decimation', 'defaults', defaults, varargin{:});
   coeff_generation  = get_var('coeff_generation', 'defaults', defaults, varargin{:});
-  cal_bits          = get_var('cal_bits', 'defaults', defaults, varargin{:});
-  n_bits_rotation   = get_var('n_bits_rotation', 'defaults', defaults, varargin{:});
-  max_fanout        = get_var('max_fanout', 'defaults', defaults, varargin{:});
+  cal_bits          = double(get_var('cal_bits', 'defaults', defaults, varargin{:}));
+  n_bits_rotation   = double(get_var('n_bits_rotation', 'defaults', defaults, varargin{:}));
+  max_fanout        = double(get_var('max_fanout', 'defaults', defaults, varargin{:}));
   use_hdl           = get_var('use_hdl', 'defaults', defaults, varargin{:});
   use_embedded      = get_var('use_embedded', 'defaults', defaults, varargin{:});
   hardcode_shifts   = get_var('hardcode_shifts', 'defaults', defaults, varargin{:});
@@ -147,6 +145,7 @@ function butterfly_direct_init(blk, varargin)
 
   %default case for library storage, delete everything
   if n_inputs == 0 | FFTSize == 0,
+    munge_block(blk, varargin{:});
     delete_lines(blk);
     clean_blocks(blk);
     set_param(blk, 'AttributesFormatString', '');
@@ -161,14 +160,14 @@ function butterfly_direct_init(blk, varargin)
     pipeline_add_en = 'off';      
   end
   
-  % Check if floating point is being used
-  if floating_point == 1
+  floating_point = isequal(floating_point, true) || isequal(floating_point, 1) || strcmp(floating_point, 'on');
+  if floating_point
       float_en = 'on';
   else
       float_en = 'off';  
   end
   
-  if float_type == 2
+  if isequal(float_type, 2) || strcmp(float_type, 'custom')
       float_type_sel = 'custom';
   else
       float_type_sel = 'single';
@@ -177,26 +176,36 @@ function butterfly_direct_init(blk, varargin)
   end
 
   
-  % bin_pt_in == -1 is a special case for backwards compatibility
-  if bin_pt_in == -1
-    bin_pt_in = input_bit_width - 1;
-    set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
+  use_dsp48_adders = strcmp(dsp48_adders, 'on');
+  if floating_point || use_dsp48_adders
+    add_implementation = 'DSP48 core';
+  else
+    add_implementation = 'behavioral HDL';
   end
 
-  use_dsp48_mults = strcmp(use_embedded, 'on');
-  use_dsp48_adders = strcmp(dsp48_adders, 'on');
-
-  % Validate input fields.
+  % The child popup accepts Error for both spellings of the caller's policy.
+  if strcmp(overflow, 'Flag as error'), overflow = 'Error'; end
+  if ~floating_point
+    switch overflow
+      case 'Wrap', of = '0';
+      case 'Saturate', of = '1';
+      case 'Error', of = '2';
+      otherwise, error('butterfly_direct_init: Unknown overflow mode "%s".', overflow);
+    end
+  end
 
   if strcmp(bitgrowth, 'on') || strcmp(hardcode_shifts, 'on'), mux_latency = 0;
   else mux_latency = 1;
   end
 
-  %TODO
-  if use_dsp48_adders,
-      set_param(blk, 'add_latency', '2');
+  force_add_latency = use_dsp48_adders && add_latency ~= 2;
+  if force_add_latency
       add_latency = 2;
   end
+
+  % Both the input and output banks use the configured adder pipeline depth.
+  adder_cycles = double(add_latency) + 2*max(0, double(add_pipe_latency));
+  adder_latency = num2str(adder_cycles);
 
   % Optimize twiddle for coeff = 0, 1, or alternating 0-1
   if length(Coeffs) == 1,
@@ -207,7 +216,7 @@ function butterfly_direct_init(blk, varargin)
           else, %otherwise do same but make sure have correct delay
               twiddle_type = 'twiddle_coeff_0';
           end
-      elseif Coeffs(1) == 1,
+      elseif Coeffs(1) == 1 && ~floating_point,
           twiddle_type = 'twiddle_coeff_1';
       else
           twiddle_type = 'twiddle_general';
@@ -216,6 +225,21 @@ function butterfly_direct_init(blk, varargin)
       twiddle_type = 'twiddle_stage_2';
   else
       twiddle_type = 'twiddle_general';
+  end
+
+  if strcmp(twiddle_type, 'twiddle_general')
+      coeff_latency = coeff_gen_timing(Coeffs, FFTSize, StepPeriod, coeff_generation, cal_bits, ...
+          bram_latency, mult_latency, add_latency, conv_latency, floating_point, coeff_bit_width, n_bits_rotation);
+  end
+
+  munge_block(blk, varargin{:});
+  if force_add_latency
+      set_param(blk, 'add_latency', '2');
+  end
+  % bin_pt_in == -1 is a special case for backwards compatibility
+  if bin_pt_in == -1
+    bin_pt_in = input_bit_width - 1;
+    set_mask_params(blk, 'bin_pt_in', num2str(bin_pt_in));
   end
 
   clog([twiddle_type, ' for twiddle'], 'butterfly_direct_init_debug');
@@ -288,26 +312,40 @@ function butterfly_direct_init(blk, varargin)
 
   params = {'n_inputs', num2str(n_inputs), 'async', async};
 
+  embedded_multiplier = strcmp(use_hdl, 'off') && strcmp(use_embedded, 'on');
+  twiddle_latency = 0;
   if ~strcmp(twiddle_type, 'twiddle_pass_through'),
-      params = { params{:}, ... 
+      twiddle_conv_latency = conv_latency;
+      if strcmp(twiddle_type, 'twiddle_coeff_0') || strcmp(twiddle_type, 'twiddle_coeff_1')
+          % Match the general singleton's fanout and optional pipeline stages.
+          if floating_point
+              twiddle_conv_latency = ceil(log2(n_inputs));
+          end
+          twiddle_conv_latency = twiddle_conv_latency + max(0, add_pipe_latency);
+          if floating_point || embedded_multiplier
+              twiddle_conv_latency = twiddle_conv_latency + max(0, mult_pipe_latency);
+          end
+          twiddle_latency = 1 + mult_latency + add_latency + twiddle_conv_latency;
+      elseif strcmp(twiddle_type, 'twiddle_stage_2')
+          twiddle_latency = bram_latency + mult_latency + add_latency + conv_latency;
+      elseif ~floating_point && mux_latency > 0
+          twiddle_latency = coeff_latency + double(isscalar(Coeffs)) + mult_latency + ...
+              add_latency + conv_latency + max(0, add_pipe_latency);
+          if embedded_multiplier
+              twiddle_latency = twiddle_latency + max(0, mult_pipe_latency);
+          end
+      end
+      params = { params{:}, ...
           'add_latency', num2str(add_latency), ...
           'mult_latency', num2str(mult_latency), ...
           'bram_latency', num2str(bram_latency), ...
-          'conv_latency', num2str(conv_latency)};
+          'conv_latency', num2str(twiddle_conv_latency)};
   end
   
   if strcmp(twiddle_type, 'twiddle_coeff_1'),
       params = { params{:}, ...
         'input_bit_width', num2str(input_bit_width), ...
         'bin_pt_in', num2str(bin_pt_in)};
-      % The fixed-only mask has no floating-point parameters. On versions
-      % with a mode selector, reset it on a float-to-fixed redraw as well.
-      load_system('casper_library_ffts_twiddle');
-      mask_names = get_param('casper_library_ffts_twiddle/twiddle_coeff_1', 'MaskNames');
-      if strcmp(float_en, 'on') || any(strcmp(mask_names, 'floating_point'))
-          params = [params, {'floating_point', float_en, 'float_type', float_type_sel, ...
-              'exp_width', num2str(exp_width), 'frac_width', num2str(frac_width)}];
-      end
         
   elseif strcmp(twiddle_type, 'twiddle_stage_2'), 
       params = { params{:}, ...
@@ -355,17 +393,6 @@ function butterfly_direct_init(blk, varargin)
   % Add complex add/sub blocks.
   %
       
-  if strcmp(dsp48_adders, 'on'), add_implementation = 'DSP48 core';
-  else add_implementation = 'behavioral HDL';
-  end
-  
-  if floating_point == 1
-      add_implementation = 'DSP48 core';
-  else
-      add_implementation = 'behavioral HDL'; 
-  end
-  
-
   reuse_block(blk, 'bus_add', 'casper_library_bus/bus_addsub', ...
           'opmode', '0', 'csp_latency', num2str(add_latency), ...
           'n_bits_a', mat2str(repmat(input_bit_width, 1, n_inputs)), ...
@@ -421,7 +448,7 @@ function butterfly_direct_init(blk, varargin)
       
       reuse_block(blk, 'constant', 'xbsIndex_r4/Constant', ...
         'const', '0', 'gui_display_data_type', 'Fixed-point', ...
-        'arith_type', 'Unsigned', 'n_bits', '4', 'bin_pt', '0', ...
+        'arith_type', 'Unsigned', 'n_bits', num2str(n_inputs), 'bin_pt', '0', ...
         'explicit_period', 'on', 'period', '1', 'Position', [775 127 790 143]);
       add_line(blk, 'constant/1', 'of/1');
       
@@ -460,52 +487,21 @@ function butterfly_direct_init(blk, varargin)
       %
       % sync delay.
       %
-      if strcmp(pipeline_add_en,'on')
-          reuse_block(blk, 'delay0', 'xbsIndex_r4/Delay');
-          set_param([blk,'/delay0'], ...
-                  'latency', num2str(double(add_latency) + 2*double(add_pipe_latency)), ...
-                  'reg_retiming', 'on', ...
-                  'Position', [580 179 610 201]);
-          add_line(blk, 'twiddle/3', 'delay0/1');  
-          add_line(blk, 'delay0/1', 'sync_out/1');            
-      
-      else
-          reuse_block(blk, 'delay0', 'xbsIndex_r4/Delay');
-          set_param([blk,'/delay0'], ...
-                  'latency', num2str(add_latency), ...
-                  'reg_retiming', 'on', ...
-                  'Position', [580 179 610 201]);
-          add_line(blk, 'twiddle/3', 'delay0/1');  
-          add_line(blk, 'delay0/1', 'sync_out/1');            
-      end
-      
-      
-      %
-      % dvalid delay.
-      %
-      if strcmp(pipeline_add_en,'on')
-          if strcmp(async, 'on'),
-            add_line(blk, 'en/1', 'twiddle/4');
-            reuse_block(blk, 'delay1', 'xbsIndex_r4/Delay', ...
-                  'latency', num2str(double(add_latency) + 2*double(add_pipe_latency)), ...
-                  'reg_retiming', 'on', ...
-                  'Position', [580 239 610 261]);
-            add_line(blk, 'twiddle/4', 'delay1/1');  
-            add_line(blk, 'delay1/1', 'dvalid/1');  
-          end    
-      else
-          if strcmp(async, 'on'),
-            add_line(blk, 'en/1', 'twiddle/4');
-            reuse_block(blk, 'delay1', 'xbsIndex_r4/Delay', ...
-                  'latency', num2str(add_latency), ...
-                  'reg_retiming', 'on', ...
-                  'Position', [580 239 610 261]);
-            add_line(blk, 'twiddle/4', 'delay1/1');  
-            add_line(blk, 'delay1/1', 'dvalid/1');  
-          end
+      reuse_block(blk, 'delay0', 'xbsIndex_r4/Delay', ...
+              'latency', adder_latency, 'reg_retiming', 'on', ...
+              'Position', [580 179 610 201]);
+      add_line(blk, 'twiddle/3', 'delay0/1');
+      add_line(blk, 'delay0/1', 'sync_out/1');
+
+      if strcmp(async, 'on')
+        add_line(blk, 'en/1', 'twiddle/4');
+        reuse_block(blk, 'delay1', 'xbsIndex_r4/Delay', ...
+                'latency', adder_latency, 'reg_retiming', 'on', ...
+                'Position', [580 239 610 261]);
+        add_line(blk, 'twiddle/4', 'delay1/1');
+        add_line(blk, 'delay1/1', 'dvalid/1');
       end
 
-      
   else
       %
       % Convert
@@ -513,12 +509,6 @@ function butterfly_direct_init(blk, varargin)
       if strcmp(quantization, 'Truncate'), quant = '0';
       elseif strcmp(quantization, 'Round  (unbiased: +/- Inf)'), quant = '1';
       elseif strcmp(quantization, 'Round  (unbiased: Even Values)'), quant = '2';
-      else %TODO
-      end
-
-      if strcmp(overflow, 'Wrap'), of = '0';
-      elseif strcmp(overflow, 'Saturate'), of = '1';
-      elseif strcmp(overflow, 'Flag as error'), of = '2';
       else %TODO
       end
 
@@ -542,13 +532,22 @@ function butterfly_direct_init(blk, varargin)
       % Add scale 
       %
 
-      fan_latency = max(1, ceil(log2((n_inputs*2*2)/max_fanout)));
-
       if strcmp(bitgrowth, 'off') && strcmp(hardcode_shifts, 'off'),
-        reuse_block(blk, 'shift_replicate', 'casper_library_bus/bus_replicate', ...
-          'replication', num2str(n_inputs*2*2), 'csp_latency', num2str(fan_latency), 'misc', 'off', 'Position', [455 59 485 81]);
-
-          add_line(blk, 'shift/1', 'shift_replicate/1');
+          % The mux samples the select alongside the twiddle and adder results.
+          select_latency = twiddle_latency + adder_cycles;
+          fan_latency = min(select_latency, max(1, ceil(log2((n_inputs*2*2)/max_fanout))));
+          shift_src = 'shift/1';
+          if select_latency > fan_latency
+              reuse_block(blk, 'shift_delay', 'xbsIndex_r4/Delay', ...
+                  'latency', num2str(select_latency-fan_latency), 'reg_retiming', 'on', ...
+                  'Position', [418 59 448 81]);
+              add_line(blk, shift_src, 'shift_delay/1');
+              shift_src = 'shift_delay/1';
+          end
+          reuse_block(blk, 'shift_replicate', 'casper_library_bus/bus_replicate', ...
+              'replication', num2str(n_inputs*2*2), 'csp_latency', num2str(fan_latency), ...
+              'misc', 'off', 'Position', [455 59 485 81]);
+          add_line(blk, shift_src, 'shift_replicate/1');
 
           %required to add padding to match bit width of other stream (from bus_scale)
           reuse_block(blk, 'bus_norm0', 'casper_library_bus/bus_convert', ...
@@ -655,10 +654,11 @@ function butterfly_direct_init(blk, varargin)
       % sync delay.
       %
 
-      total_fixed_delay = double(add_latency) + double(mux_latency) + double(conv_latency);
+      total_fixed_delay = adder_cycles + double(mux_latency) + double(conv_latency);
+      marker_latency = num2str(total_fixed_delay);
       reuse_block(blk, 'delay0', 'xbsIndex_r4/Delay');
       set_param([blk,'/delay0'], ...
-              'latency', num2str(total_fixed_delay), ...
+              'latency', marker_latency, ...
               'reg_retiming', 'on', ...
               'Position', [580 179 610 201]);
       add_line(blk, 'twiddle/3', 'delay0/1');  
@@ -671,7 +671,7 @@ function butterfly_direct_init(blk, varargin)
       if strcmp(async, 'on'),
         add_line(blk, 'en/1', 'twiddle/4');
         reuse_block(blk, 'delay1', 'xbsIndex_r4/Delay', ...
-              'latency', num2str(total_fixed_delay), ...
+              'latency', marker_latency, ...
               'reg_retiming', 'on', ...
               'Position', [580 239 610 261]);
         add_line(blk, 'twiddle/4', 'delay1/1');  

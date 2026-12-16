@@ -4,6 +4,7 @@ function twiddle_stage_2_init(blk, varargin)
 
   defaults = { ...
     'drawing_revision', 3, ...
+    'drawing_version', 2, ...
     'n_inputs', 1, ...
     'FFTSize', '5', ...
     'input_bit_width', 18, ...
@@ -32,7 +33,6 @@ function twiddle_stage_2_init(blk, varargin)
   add_latency     = get_var('add_latency', 'defaults', defaults, varargin{:});
   bram_latency    = get_var('bram_latency', 'defaults', defaults, varargin{:});
   mult_latency    = get_var('mult_latency', 'defaults', defaults, varargin{:});
-  conv_latency    = get_var('conv_latency', 'defaults', defaults, varargin{:});
   async           = get_var('async', 'defaults', defaults, varargin{:});
 
   if n_inputs == 0
@@ -47,7 +47,6 @@ function twiddle_stage_2_init(blk, varargin)
   if floating_point
     [component_width, exp_width, frac_width, float_type_sel] = bus_float_format(float_type, exp_width, frac_width);
     float_en = 'on';
-    conv_latency = 0;
   else
     validateattributes(input_bit_width, {'numeric', 'logical'}, {'scalar', 'real', 'integer', 'positive', 'finite'}, ...
       mfilename, 'input_bit_width');
@@ -99,7 +98,7 @@ function twiddle_stage_2_init(blk, varargin)
           'reg_retiming', sprintf('on'), ...
           'Position', sprintf('[255 192 290 218]'));
 
-      
+  % The mask's conv_latency pads data and control timing in both modes.
   if floating_point
       reuse_block(blk, 'delay0', 'xbsIndex_r4/Delay');
       set_param([blk,'/delay0'], ...

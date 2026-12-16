@@ -45,6 +45,7 @@ function cosin_init(blk,varargin)
   % in defaults so that same_state will return false for blocks drawn prior to
   % adding reg_retiming='on' to some of the underlying Delay blocks.
   defaults = { ...
+    'drawing_version', 9, ...
     'output0',      'cos', ...     
     'output1',      '-sin', ...  
     'indep_theta', 'off', ...
@@ -228,6 +229,17 @@ function cosin_init(blk,varargin)
     lookup1 = 'cos';
   end
 
+  % Two components share one packed word only up to 32 bits each.
+  wide_fixed = ~floating_point && double(n_bits) > 32;
+  use_symmetry = ~packed || store > fraction;
+  quarter_wave_endpoint_needed = (floating_point || wide_fixed) && store == 2 && use_symmetry;
+  if wide_fixed && use_symmetry && (store == 1 || store == 2)
+    % Store -1 exactly and saturate the quadrant negate at the positive rail.
+    % Negating an already saturated +1 would miss the negative rail by one LSB.
+    lookup0 = ['-', strrep(lookup0, '-', '')];
+    lookup1 = ['-', strrep(lookup1, '-', '')];
+  end
+
   lookup_bits = full_cycle_bits - store;
   % With the entire requested span stored per waveform, theta already is
   % the lookup address. This also covers one- and two-bit full cycles.
@@ -279,9 +291,9 @@ function cosin_init(blk,varargin)
     n_bits = double(n_bits);
     bin_pt = double(bin_pt);
     vec_len = 2^lookup_bits;
-    vals0 = gen_vals(output0, phase, full_cycle_bits, vec_len);
-    if has_second_output && ~independent
-      vals1 = gen_vals(output1, phase, full_cycle_bits, vec_len);
+    vals0 = gen_vals(lookup0, phase, full_cycle_bits, vec_len);
+    if has_second_output && ~independent && ~wide_fixed
+      vals1 = gen_vals(lookup1, phase, full_cycle_bits, vec_len);
       words = doubles2unsigned([vals0(:), vals1(:)], n_bits, bin_pt, 2*n_bits);
       rom = unsigned_coeff_rom(blk, 'ROM', words, 2*n_bits, 'double(bram_latency)', ...
         distributed_mem, address0, [435 150 490 190]);
@@ -296,7 +308,7 @@ function cosin_init(blk,varargin)
       src0 = draw_fixed_waveform_rom(blk, 'ROM0', vals0, n_bits, bin_pt, ...
         distributed_mem, address0, [435 150 490 190]);
       if has_second_output
-        vals1 = gen_vals(output1, phase, full_cycle_bits, vec_len);
+        vals1 = gen_vals(lookup1, phase, full_cycle_bits, vec_len);
         src1 = draw_fixed_waveform_rom(blk, 'ROM1', vals1, n_bits, bin_pt, ...
           distributed_mem, address1, [435 240 490 280]);
       end
@@ -332,11 +344,36 @@ function cosin_init(blk,varargin)
           data_type, address1, '', [435 230 490 290]);
         src1 = 'lookup1/1';
       end
+    elseif wide_fixed && double(n_bits) > 53
+      vals = gen_vals(lookup0, phase, full_cycle_bits, 2^lookup_bits);
+      [src0, src1] = draw_split_waveform_ram(blk, vals, double(n_bits), double(bin_pt), ...
+        lookup_bits, distributed_mem, address0, address1);
     else
+      if wide_fixed
+        init_vector = component_init_vector(gen_vals(lookup0, phase, full_cycle_bits, 2^lookup_bits), ...
+          double(n_bits), double(bin_pt));
+      end
       draw_waveform_ram(blk, 'lookup', init_vector, lookup_bits, distributed_mem, ...
         data_type, address0, address1, [435 137 490 298]);
       src0 = 'lookup/1';
       src1 = 'lookup/2';
+    end
+  end
+
+  if quarter_wave_endpoint_needed
+    % The endpoint has the stored sample format and runs at the data rate.
+    if floating_point
+      endpoint_format = data_type;
+      encode_endpoint = @num2str;
+    else
+      endpoint_format = {'gui_display_data_type', 'Fixed-point', ...
+        'arith_type', 'Signed (2''s comp)', 'n_bits', 'double(n_bits)', 'bin_pt', 'double(bin_pt)', ...
+        'explicit_period', 'on'};
+      encode_endpoint = @(value) component_init_vector(value, double(n_bits), double(bin_pt));
+    end
+    src0 = quarter_wave_endpoint(blk, 0, src0, lookup0, lookup_bits, endpoint_format, encode_endpoint);
+    if has_second_output
+      src1 = quarter_wave_endpoint(blk, 1, src1, lookup1, lookup_bits, endpoint_format, encode_endpoint);
     end
   end
 
@@ -520,8 +557,48 @@ function reuse_numeric_block(blk, name, source, varargin)
 end
 
 function expression = lookup_expression(waveform, phase, cycle_bits, lookup_bits)
-  expression = sprintf('%s(%.17g*(2*pi)+(2*pi)/(2^%d)*(0:2^%d-1))', ...
-    waveform, phase, cycle_bits, lookup_bits);
+  % sinpi and cospi give exact axis values on the binary phase grid.
+  expression = sprintf('%spi(2*(%.17g + (0:%d)/2^%d))', ...
+    waveform, phase, 2^lookup_bits-1, cycle_bits);
+end
+
+function src = quarter_wave_endpoint(blk, index, src, lookup, lookup_bits, lookup_format, encode_endpoint)
+  % A mirrored address can equal the table depth at the quadrant boundary.
+  % Carry that bit alongside the RAM read and supply the missing endpoint.
+  suffix = num2str(index);
+  address = ['add_convert', suffix];
+  addr_blk = [blk, '/', address];
+  reuse_block(addr_blk, 'endpoint_bit', 'xbsIndex_r4/Slice', ...
+      'mode', 'Lower Bit Location + Width', 'bit0', num2str(lookup_bits), ...
+      'nbits', '1', 'boolean_output', 'on', 'Position', [740 250 775 275]);
+  reuse_block(addr_blk, 'endpoint', 'built-in/Outport', 'Port', '4', 'Position', [840 255 870 269]);
+  add_line(addr_blk, 'Mux/1', 'endpoint_bit/1');
+  add_line(addr_blk, 'endpoint_bit/1', 'endpoint/1');
+
+  delay = ['endpoint_delay', suffix];
+  constant = ['endpoint_value', suffix];
+  mux = ['endpoint_mux', suffix];
+  y = 110 + 95*index;
+  reuse_numeric_block(blk, delay, 'xbsIndex_r4/Delay', 'latency', 'conv_latency+bram_latency', ...
+      'reg_retiming', 'on', 'Position', [500 y 540 y+20]);
+  value = double(strcmp(lookup, 'sin')) - double(strcmp(lookup, '-sin'));
+  reuse_block(blk, constant, 'xbsIndex_r4/Constant', lookup_format{:}, ...
+      'const', encode_endpoint(value), 'period', '1', 'Position', [500 y+35 540 y+55]);
+  reuse_block(blk, mux, 'xbsIndex_r4/Mux', 'latency', '0', 'Position', [580 y 605 y+65]);
+  add_line(blk, [address, '/4'], [delay, '/1']);
+  add_line(blk, [delay, '/1'], [mux, '/1']);
+  add_line(blk, src, [mux, '/2']);
+  add_line(blk, [constant, '/1'], [mux, '/3']);
+  src = [mux, '/1'];
+end
+
+function vector = component_init_vector(values, n_bits, bin_pt)
+  % Round and saturate before ROM initialization so, for example, cos(0)
+  % cannot wrap at the upper end of a Q1.39 word.
+  scale = 2^bin_pt;
+  limit = 2^(n_bits-1);
+  values = max(-limit, min(limit-1, round(values*scale)))/scale;
+  vector = mat2str(values, 17);
 end
 
 function source = draw_fixed_waveform_rom(blk, name, values, n_bits, bin_pt, memory, address, position)
@@ -544,6 +621,39 @@ function source = draw_fixed_waveform_rom(blk, name, values, n_bits, bin_pt, mem
     'force_bin_pt', 'on', 'bin_pt', 'bin_pt', 'Position', position + [80 0 60 0]);
   add_line(blk, rom, [cast,'/1']);
   source = [cast,'/1'];
+end
+
+function [src0, src1] = draw_split_waveform_ram(blk, values, width, point, lookup_bits, memory, address0, address1)
+  % Share both RAM halves between the translated addresses. A Q1.63 positive
+  % rail would round to +1 if serialized as a single floating-point literal.
+  words = doubles2unsigned(values(:), width, point, width);
+  high = bitshift(words, -32);
+  low = bitand(words, uint64(intmax('uint32')));
+  word_type = {'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned', ...
+    'bin_pt', '0', 'explicit_period', 'off', 'n_bits'};
+  draw_waveform_ram(blk, 'lookup_high', mat2str(double(high.'), 17), lookup_bits, memory, ...
+    [word_type, {num2str(width-32)}], address0, address1, [405 390 460 550]);
+  draw_waveform_ram(blk, 'lookup_low', mat2str(double(low.'), 17), lookup_bits, memory, ...
+    [word_type, {'32'}], address0, address1, [405 580 460 740]);
+
+  % Concatenation and signed reinterpretation add no cycles to either read.
+  sources = {'', ''};
+  for port = 1:(1 + ~isempty(address1))
+    suffix = num2str(port);
+    join = ['lookup_join', suffix];
+    cast = ['lookup_signed', suffix];
+    y = 405 + 180*(port-1);
+    reuse_block(blk, join, 'xbsIndex_r4/Concat', 'num_inputs', '2', 'Position', [520 y 545 y+70]);
+    add_line(blk, ['lookup_high/', suffix], [join, '/1']);
+    add_line(blk, ['lookup_low/', suffix], [join, '/2']);
+    reuse_block(blk, cast, 'xbsIndex_r4/Reinterpret', ...
+      'force_arith_type', 'on', 'arith_type', 'Signed  (2''s comp)', ...
+      'force_bin_pt', 'on', 'bin_pt', num2str(point), 'Position', [575 y 625 y+40]);
+    add_line(blk, [join, '/1'], [cast, '/1']);
+    sources{port} = [cast, '/1'];
+  end
+  src0 = sources{1};
+  src1 = sources{2};
 end
 
 function draw_waveform_ram(blk, name, init_vector, lookup_bits, memory, data_type, address0, address1, position)
@@ -819,17 +929,14 @@ function add_convert_init(blk, full_cycle_bits, address_bits, lookup_bits, looku
 end % add_convert_init
 
 function vals = gen_vals(func, phase, table_bits, subset)
-    %calculate init vector
-    if strcmp(func, 'sin'),
-        vals = sin((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
-    elseif strcmp(func, 'cos'),
-        vals = cos((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
-    elseif strcmp(func, '-sin'),
-        vals = -sin((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
-    elseif strcmp(func, '-cos'),
-        vals = -cos((phase*(2*pi))+[0:subset-1]*pi*2/(2^table_bits));
-    end %if strcmp(func)
-
+    % Evaluate binary turns directly so all four axes are exact before quantization.
+    half_turns = 2*(phase + (0:subset-1)/2^table_bits);
+    switch func
+      case 'sin',  vals = sinpi(half_turns);
+      case 'cos',  vals = cospi(half_turns);
+      case '-sin', vals = -sinpi(half_turns);
+      case '-cos', vals = -cospi(half_turns);
+    end
 end %gen_vals
 
 function invert_gen(blk,floating_point)

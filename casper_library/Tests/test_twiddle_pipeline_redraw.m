@@ -288,8 +288,8 @@ set_param(mdl, 'Solver', 'FixedStepDiscrete', 'FixedStep', '1', 'StopTime', '55'
 result = sim(mdl, 'ReturnWorkspaceOutputs', 'on');
 for group = 2:3
     child = sprintf('%s/dut/butterfly2_%d/twiddle/bus_mult', mdl, group);
-    assert(strcmp(get_param(child, 'pipeline_cmult_en'), 'off'));
-    assert(strcmp(get_param(child, 'pipeline_latency'), '0'));
+    assert(strcmp(get_param(child, 'pipeline_cmult_en'), 'on'));
+    assert(strcmp(get_param(child, 'pipeline_latency'), '3'));
 end
 sync = result.get('out1');
 assert(nnz(sync) == 1, 'Expected one FFT sync pulse. %s', describe('FFT sync', sync));
