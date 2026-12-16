@@ -1,9 +1,14 @@
 function swreg_init(blk)
 
+handle = get_param(blk, 'Handle');
+redraw = begin_register_redraw(handle);
+if isempty(redraw), return, end
+blk = getfullname(handle);
+
 clog(sprintf('entering swreg_init(%s)', blk), 'trace');
 check_mask_type(blk, 'swreg');
 try
-    % Validate the mask before changing the existing drawing.
+    % Validate the fields before replacing any of the existing children.
     [numios, current_names, current_widths, current_bins, current_types] = swreg_maskcheck(blk);
     munge_block(blk);
     remove_all_blks(blk, 1);
@@ -53,9 +58,13 @@ y_pos =     100;
 %     end
 % end
 io_dir = get_param(blk, 'io_dir');
+restore_sim_outports = [];
 
 if strcmp(io_dir, 'To Processor')
     iodir = 'output';
+    if simport
+        restore_sim_outports = preserve_register_sim_outports(blk, current_names);
+    end
     draw_to();
 else
     iodir = 'input';
@@ -64,6 +73,9 @@ end
 
 % remove unconnected blocks
 clean_blocks(blk);
+if ~isempty(restore_sim_outports)
+    restore_sim_outports();
+end
 
 % update format string so we know what's going on with this block
 show_format = get_param(blk, 'show_format');
@@ -112,8 +124,8 @@ end
 
 function draw_to()
     y_pos_row = y_pos;
-    % io delay
-    reuse_block(blk, 'io_delay', 'xbsIndex_r4/Delay', 'latency', get_param(blk, 'io_delay'), 'reg_retiming', 'on', ...
+    % All child delays reference the value evaluated in the register mask.
+    reuse_block(blk, 'io_delay', 'xbsIndex_r4/Delay', 'latency', 'io_delay', 'reg_retiming', 'on', ...
             'Position', [x_start + (x_size * 2.5 * 2), y_pos_row, x_start + (x_size * 2.5 * 2) + (x_size/2), y_pos_row + y_size]);
     % cast block
     reuse_block(blk, 'cast_gw', 'xbsIndex_r4/Convert', ...
@@ -139,7 +151,7 @@ function draw_to()
             % Compensate for the delays specified by the user (+1 hardcoded for the cast)
             % Let the delays be behavioural. Assume the compiler will optimize them away. (I hate this)
             reuse_block(blk, [out_name '_sim_delay'], 'xbsIndex_r4/Delay', ...
-                       'latency', num2str(1 + str2double(get_param(blk, 'io_delay'))), ...
+                       'latency', '1+double(io_delay)', ...
                        'reg_retiming', 'on', ...
                         'Position', [x_start + (x_size), ...
                         y_pos_row + 4*pindex*y_size, ...
@@ -151,7 +163,7 @@ function draw_to()
                              x_start + (x_size * 4 * 2) + (x_size/2), ...
                              y_pos_row + (4*pindex+1)*y_size], ...
                 'hdl_port', 'off');
-            reuse_block(blk, out_name, 'built-in/outport', 'Port', '1', ...
+            reuse_block(blk, out_name, 'built-in/outport', 'Port', num2str(pindex), ...
                 'Position', [x_start + (x_size * 6 * 2), y_pos_row + 4*pindex*y_size, ...
                              x_start + (x_size * 6 * 2) + (x_size/2), y_pos_row + (4*pindex+1)*y_size]);
             add_line(blk, [out_name, '_sim_delay/1'], [out_name, '_gw/1'], 'autorouting', 'on');
@@ -212,7 +224,7 @@ function draw_from()
         'Position', [x_start + (x_size * 4 * 2), y_pos_row, x_start + (x_size * 4 * 2) + (x_size/2), y_pos_row + y_size], ...
         'arith_type', 'Unsigned', 'n_bits', '32', 'bin_pt', '0', 'period', get_param(blk, 'sample_period'), ...
         'hdl_port', 'on');
-    reuse_block(blk, 'io_delay', 'xbsIndex_r4/Delay', 'latency', get_param(blk, 'io_delay'), 'reg_retiming', 'on', ...
+    reuse_block(blk, 'io_delay', 'xbsIndex_r4/Delay', 'latency', 'io_delay', 'reg_retiming', 'on', ...
             'Position', [x_start + (x_size * 4.5 * 2), y_pos_row, x_start + (x_size * 4.5 * 2) + (x_size/2), y_pos_row + y_size]);
     add_line(blk, [gwin_name, '/1'], 'io_delay/1', 'autorouting', 'on');
     if numios > 1
@@ -234,10 +246,12 @@ function draw_from()
         else
             sliceboolean = 'off';
         end
-        if strcmp(io_arith_type, 'Signed  (2''s comp)')
+        if io_arith_type == 1
             shorttype = 'sfix';
+            reinterpret_type = 'Signed  (2''s comp)';
         else
             shorttype = 'ufix';
+            reinterpret_type = 'Unsigned';
         end
         io_bin_pt = current_bins(pindex);
         io_bitwidth = current_widths(pindex);
@@ -260,7 +274,7 @@ function draw_from()
             'LockScale', 'on', 'ConvertRealWorld', 'Real World Value (RWV)', ...
             'Position', [x_start + (x_size * 1 * 2), y_pos_row, x_start + (x_size * 1 * 2) + (x_size/2), y_pos_row + y_size]);
         reuse_block(blk, convert_name2, 'simulink/Commonly Used Blocks/Data Type Conversion', 'OutDataTypeStr', sprintf('fixdt(''ufix%i_En0'')', io_bitwidth), ...
-            'LockScale', 'on', 'ConvertRealWorld', 'Stored Integer (SI)', ...
+            'LockScale', 'on', 'ConvertRealWorld', 'Stored Integer (SI)', 'SaturateOnIntegerOverflow', 'off', ...
             'Position', [x_start + (x_size * 1.5 * 2), y_pos_row, x_start + (x_size * 1.5 * 2) + (x_size/2), y_pos_row + y_size]);
         reuse_block(blk, gain_name, 'simulink/Commonly Used Blocks/Gain', 'Gain', num2str(pow2(total_width)), 'OutDataTypeStr', 'fixdt(''ufix32_En0'')',...
             'Position', [x_start + (x_size * 2 * 2), y_pos_row, x_start + (x_size * 2 * 2) + (x_size/2), y_pos_row + y_size]);
@@ -283,7 +297,7 @@ function draw_from()
         if strcmp(sliceboolean, 'off')
             reuse_block(blk, reinterpret_name, 'xbsIndex_r4/Reinterpret', ...
                 'Position', [x_start + (x_size * 6 * 2), y_pos_row, x_start + (x_size * 6 * 2) + (x_size/2), y_pos_row + y_size], ...
-                'force_arith_type', 'on', 'arith_type', io_arith_type, ...
+                'force_arith_type', 'on', 'arith_type', reinterpret_type, ...
                 'force_bin_pt', 'on', 'bin_pt', num2str(io_bin_pt));
         end
         reuse_block(blk, out_name, 'built-in/outport', ...

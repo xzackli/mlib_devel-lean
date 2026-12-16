@@ -1,6 +1,33 @@
-import sys
-import yaml
 import os
+import re
+import sys
+
+try:
+    from yaml import safe_load, YAMLError
+except ImportError as error:
+    if __name__ != '__main__':
+        raise
+    # Let Shared BRAM try the next PATH interpreter only for a missing parser.
+    sys.stderr.write('PyYAML unavailable: %s\n' % error)
+    sys.exit(os.EX_UNAVAILABLE)
+
+
+def _platform_config_path(name):
+    if not re.match(r'^[a-zA-Z0-9_][a-zA-Z0-9_-]*\Z', name):
+        raise ValueError('Invalid platform identifier: %r' % name)
+    root = os.environ.get('MLIB_DEVEL_PATH') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    platdir = os.path.realpath(os.path.join(root, 'jasper_library', 'platforms'))
+    return os.path.join(platdir, name.lower() + '.yaml')
+
+
+def _load_platform_config(conffile):
+    with open(conffile, 'r') as fh:
+        return safe_load(fh)
+
+
+def _mmbus_architecture(conf):
+    architecture = conf.get('mmbus_architecture', 'wishbone')
+    return architecture if isinstance(architecture, list) else [architecture]
 
 
 class Platform(object):
@@ -14,15 +41,13 @@ class Platform(object):
         scraping details from a yaml configuration file called
         <MLIB_DEVEL_PATH>/jasper_library/platforms/name.yaml
         """
-        platdir = os.environ['MLIB_DEVEL_PATH'] + '/jasper_library/platforms'
-        conffile = platdir + '/%s.yaml' % name.lower()
+        conffile = _platform_config_path(name)
         print(conffile)
         if not os.path.isfile(conffile):
             raise RuntimeError('Couldn\'t find platform configuration file '
                                '%s' % conffile)
 
-        with open(conffile, 'r') as fh:
-            self.conf = yaml.load(fh.read(), Loader=yaml.Loader)
+        self.conf = _load_platform_config(conffile)
 
         print(self.conf)
         #: A dictionary of pin names associated with the platform.
@@ -81,12 +106,7 @@ class Platform(object):
         except KeyError:
             self.dsp_wb_base_address_alignment = 4
         # Add respective memory map bus architecture attributes to support AXI4-lite
-        try:
-            self.mmbus_architecture = self.conf['mmbus_architecture']
-            if not isinstance(self.mmbus_architecture, list):
-                self.mmbus_architecture = [self.mmbus_architecture]
-        except KeyError:
-            self.mmbus_architecture = ['wishbone']
+        self.mmbus_architecture = _mmbus_architecture(self.conf)
         
         # mmbus_base_address is the address the client should use for an AXI transaction
         self.mmbus_base_address = self.conf.get('mmbus_base_address', 0x40000000)
@@ -175,4 +195,37 @@ class Pin(object):
         self.drive_strength = drive_strength
         self.diff_term = diff_term
 
-# end
+
+def _primary_bus(path):
+    # Model-selected simulation lookups must stay inside the platform directory.
+    resolved = os.path.realpath(path)
+    if not resolved.startswith(os.path.dirname(path) + os.sep):
+        raise ValueError('Platform configuration outside platform directory: %s' % path)
+    conf = _load_platform_config(resolved)
+    if not isinstance(conf, dict):
+        raise ValueError('Expected a platform mapping in %s' % path)
+    buses = _mmbus_architecture(conf)
+    if not buses or buses[0] not in ('wishbone', 'AXI4-Lite'):
+        raise ValueError('Invalid primary mmbus_architecture in %s: %r' % (path, conf['mmbus_architecture']))
+    return buses[0]
+
+
+def _simulation_bus(name):
+    path = _platform_config_path(name)
+    if name.lower() == 'snap2' and not os.path.lexists(path):
+        # Older XSG masks omit the revision. Only the bus must agree for BRAM.
+        versions = [filename[:-5] for filename in os.listdir(os.path.dirname(path))
+                    if re.match(r'^snap2_v[0-9]+\.yaml\Z', filename)]
+        if versions:
+            buses = {_primary_bus(_platform_config_path(version)) for version in versions}
+            if len(buses) != 1:
+                raise ValueError('Ambiguous SNAP2 primary bus in %s' % ', '.join(sorted(versions)))
+            return buses.pop()
+    return _primary_bus(path)
+
+
+if __name__ == '__main__':
+    try:
+        print(int(_simulation_bus(sys.argv[1]) == 'AXI4-Lite'))
+    except (IOError, OSError, ValueError, YAMLError) as error:
+        sys.exit('Could not resolve platform %r: %s' % (sys.argv[1], error))

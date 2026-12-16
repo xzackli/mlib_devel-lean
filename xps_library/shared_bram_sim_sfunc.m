@@ -46,19 +46,19 @@ block.SetPreCompOutPortInfoToDynamic;
 block.InputPort(1).Dimensions = 1;
 block.InputPort(1).DatatypeID = 1;  % single
 block.InputPort(1).Complexity = 'Real';
-block.InputPort(1).DirectFeedthrough = true;
+block.InputPort(1).DirectFeedthrough = false;
 
 % data
 block.InputPort(2).Dimensions = 1;
 block.InputPort(2).DatatypeID = 0;  % double
 block.InputPort(2).Complexity = 'Real';
-block.InputPort(2).DirectFeedthrough = true;
+block.InputPort(2).DirectFeedthrough = false;
 
 % write-enable
 block.InputPort(3).Dimensions = 1;
 block.InputPort(3).DatatypeID = 8;  % boolean
 block.InputPort(3).Complexity = 'Real';
-block.InputPort(3).DirectFeedthrough = true;
+block.InputPort(3).DirectFeedthrough = false;
 
 % Override output port properties
 % output data
@@ -68,6 +68,8 @@ block.OutputPort(1).Complexity = 'Real';
 
 % Register parameters
 block.NumDialogPrms     = 3;
+% Depth and read latency determine the compiled DWork dimensions.
+block.DialogPrmsTunable = {'Nontunable', 'Nontunable', 'Tunable'};
 
 % Register sample times
 %  [0 offset]            : Continuous sample time
@@ -94,15 +96,81 @@ block.SimStateCompliance = 'DefaultSimState';
 %% provided for each function for more information.
 %% -----------------------------------------------------------------
 
-block.RegBlockMethod('PostPropagationSetup',    @DoPostPropSetup);
 block.RegBlockMethod('InitializeConditions', @InitializeConditions);
 block.RegBlockMethod('Start', @Start);
 block.RegBlockMethod('Outputs', @Outputs);     % Required
-block.RegBlockMethod('Update', @Update);
+bus = bram_bus(block.BlockHandle);
+if strcmp(bus, 'axi')
+    block.RegBlockMethod('PostPropagationSetup', @SetupAxiDwork);
+else
+    block.RegBlockMethod('PostPropagationSetup', @SetupMaskDwork);
+end
+if strcmp(bus, 'wishbone')
+    block.RegBlockMethod('Update', @UpdateReadFirst);
+else
+    % Standalone and AXI simulations historically return the new word on a write.
+    block.RegBlockMethod('Update', @UpdateWriteFirst);
+end
 block.RegBlockMethod('Derivatives', @Derivatives);
 block.RegBlockMethod('Terminate', @Terminate); % Required
 
 %end setup
+
+function bus = bram_bus(blk)
+    model = bdroot(getfullname(blk));
+    platforms = find_system(model, 'FollowLinks', 'on', 'LookUnderMasks', 'all', 'Tag', 'xps:xsg');
+    if isempty(platforms)
+        bus = 'standalone';
+        return
+    elseif numel(platforms) > 1
+        error('casper:SharedBramPlatform', 'Multiple XSG platforms found in model "%s".', model);
+    end
+    hw_parts = strsplit(get_param(platforms{1}, 'hw_sys'), ':');
+    root = fileparts(fileparts(mfilename('fullpath')));
+    loader = fullfile(root, 'jasper_library', 'casper_platform.py');
+    quote = char(39);
+    shell_quote = @(arg) [quote, strrep(arg, quote, [quote, '"', quote, '"', quote]), quote];
+    interpreters = jasper_python_candidates();
+    for n = 1:numel(interpreters)
+        command = sprintf('%s -E -B %s %s 2>&1', shell_quote(interpreters{n}), ...
+            shell_quote(loader), shell_quote(hw_parts{1}));
+        [status, result] = system(command);
+        % The probe returns 69 for a missing parser. The shell returns 126
+        % or 127 when it cannot start the interpreter.
+        python_unavailable = ismember(status, [69 126 127]);
+        if ~python_unavailable
+            break
+        end
+    end
+    if python_unavailable
+        error('casper:SharedBramPython', 'Shared BRAM platform lookup requires Python with PyYAML. Tried %s. %s', ...
+            strjoin(interpreters, ', '), strtrim(result));
+    end
+    if status ~= 0
+        error('casper:SharedBramPlatform', 'Could not resolve Shared BRAM platform "%s": %s', hw_parts{1}, strtrim(result));
+    end
+    if strcmp(strtrim(result), '1')
+        bus = 'axi';
+    elseif strcmp(strtrim(result), '0')
+        bus = 'wishbone';
+    else
+        error('casper:SharedBramPlatform', 'Unexpected bus probe result for "%s": %s', hw_parts{1}, strtrim(result));
+    end
+
+function interpreters = jasper_python_candidates()
+    venv = getenv('VIRTUAL_ENV');
+    if isempty(venv)
+        venv = getenv('CASPER_PYTHON_VENV_ON_START');
+    end
+    if isempty(venv)
+        interpreters = {'python', 'python3'};
+    else
+        executable = fullfile(venv, 'bin', 'python');
+        if ~exist(executable, 'file')
+            executable = fullfile(venv, 'bin', 'python3');
+        end
+        interpreters = {executable};
+    end
 
 %%
 %% PostPropagationSetup:
@@ -111,11 +179,18 @@ block.RegBlockMethod('Terminate', @Terminate); % Required
 %%   Required         : No
 %%   C-Mex counterpart: mdlSetWorkWidths
 %%
-function DoPostPropSetup(block)
+function SetupAxiDwork(block)
+    % xml2vhdl generates a one-cycle user port, independent of the mask flags.
+    DoPostPropSetup(block, 1);
+
+function SetupMaskDwork(block)
+    % The mask latency includes the synchronous memory read.
+    DoPostPropSetup(block, block.DialogPrm(2).Data);
+
+function DoPostPropSetup(block, latency)
     block.NumDworks = 2;
 
     depth_bits = block.DialogPrm(1).Data;
-    latency = block.DialogPrm(2).Data - 1;
 
     depth = pow2(depth_bits);
     block.Dwork(1).Name            = 'mem_storage';
@@ -124,8 +199,8 @@ function DoPostPropSetup(block)
     block.Dwork(1).Complexity      = 'Real'; % real
     block.Dwork(1).UsedAsDiscState = true;
 
-    block.Dwork(2).Name            = 'latency_fifo';
-    block.Dwork(2).Dimensions      = max(1, latency);
+    block.Dwork(2).Name            = 'read_pipeline';
+    block.Dwork(2).Dimensions      = latency;
     block.Dwork(2).DatatypeID      = 0;      % double
     block.Dwork(2).Complexity      = 'Real'; % real
     block.Dwork(2).UsedAsDiscState = true;
@@ -155,7 +230,7 @@ function InitializeConditions(block)
 %%
 function Start(block)
     block.Dwork(1).Data = block.DialogPrm(3).Data;
-    block.Dwork(2).Data = zeros(1, length(block.Dwork(2).Data));
+    block.Dwork(2).Data = zeros(block.Dwork(2).Dimensions, 1);
 %end Start
 
 %%
@@ -166,10 +241,7 @@ function Start(block)
 %%   C-MEX counterpart: mdlOutputs
 %%
 function Outputs(block)
-%     fprintf('call Outputs\n')
-%     addr = block.InputPort(1).Data + 1
-%     block.Dwork(1).Data(addr)
-%     block.OutputPort(1).Data = block.Dwork(1).Data(addr);
+    block.OutputPort(1).Data = block.Dwork(2).Data(end);
 % end Outputs
 
 %%
@@ -179,24 +251,32 @@ function Outputs(block)
 %%   Required         : No
 %%   C-MEX counterpart: mdlUpdate
 %%
-function Update(block)
-    % fprintf('call Update\n')
-    addr = block.InputPort(1).Data + 1;
-    if block.InputPort(3).Data == 1
-        block.Dwork(1).Data(addr) = block.InputPort(2).Data; 
-    end
-    % put the read value in the fifo and pop the oldest one off
-    latency = block.DialogPrm(2).Data - 1;
-    new_val = block.Dwork(1).Data(addr);
-    if latency > 1
-        read_val = block.Dwork(2).Data(end);
-        last_bit = block.Dwork(2).Data(1:end-1).';
-        tmp =  [new_val, last_bit];
-        block.Dwork(2).Data = tmp.';
+function UpdateReadFirst(block)
+    Update(block, true);
+
+function UpdateWriteFirst(block)
+    Update(block, false);
+
+function Update(block, read_first)
+    raw_addr = block.InputPort(1).Data;
+    depth = double(block.Dwork(1).Dimensions);
+    if isa(raw_addr, 'single') && double(raw_addr) == depth && depth > flintmax('single')
+        % The saved single port can round the final zero-based address up to depth.
+        addr = depth;
     else
-        read_val = new_val;
+        addr = double(raw_addr) + 1;
     end
-    block.OutputPort(1).Data = read_val;
+    sample = block.Dwork(1).Data(addr);
+    if block.InputPort(3).Data == 1
+        block.Dwork(1).Data(addr) = block.InputPort(2).Data;
+        if ~read_first
+            sample = block.Dwork(1).Data(addr);
+        end
+    end
+    pipeline = block.Dwork(2).Data;
+    pipeline(2:end) = pipeline(1:end-1);
+    pipeline(1) = sample;
+    block.Dwork(2).Data = pipeline;
 % end Update
 
 %%

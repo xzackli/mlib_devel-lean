@@ -17,7 +17,7 @@ class bram(YellowBlock):
             self.n_registers = int(self.reg_prim_output) + int(self.reg_core_output)
             
         else:
-            self.typecode = TYPECODE_SWREG
+            self.typecode = TYPECODE_BRAM
             self.platform_support = 'all'
             self.requires.append('wb_clk')
             self.add_source('wb_bram')

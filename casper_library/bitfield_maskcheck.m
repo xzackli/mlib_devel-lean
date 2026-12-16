@@ -82,16 +82,8 @@ function [numios, current_names, current_widths, current_bins, current_types] = 
     end
         
     % check the types specified
-    problem = 0;
-    for ctr = 1 : numios,
-        t = current_types(ctr);
-        if (t < 0) || (t > 2),
-            problem = t;
-            break;
-        end
-    end
-    if problem ~= 0,
-        error('Type cannot be %i, must be 0, 1 or 2.', problem);
+    if ~all(ismember(current_types(:), [0 1 2]))
+        error('Field arithmetic types must be 0, 1 or 2. Got %s.', mat2str(current_types));
     end
 
     for ctr = 1 : numios
