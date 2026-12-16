@@ -10,7 +10,7 @@ class sys_block(YellowBlock):
         # the internal memory_map
         self.memory_map = [
             Register('board_id',   mode='r',  offset=0, default_val=self.board_id),
-            Register('rev',        mode='r',  offset=0x4, default_val=str((int(self.rev_maj) << 16) + int(self.rev_min))),
+            Register('rev',        mode='r',  offset=0x4, default_val=(int(self.rev_maj) << 16) + int(self.rev_min)),
             Register('rev_rcs',    mode='r',  offset=0xc, default_val=self.rev_rcs),
             Register('scratchpad', mode='rw', offset=0x10, default_val=self.scratchpad),
             Register('clkcounter', mode='r',  offset=0x14),

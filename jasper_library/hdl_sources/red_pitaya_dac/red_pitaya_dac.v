@@ -36,8 +36,12 @@ module red_pitaya_dac #(
 );
 
 wire Reset;
+wire DspReset;
+wire AdcReset;
 
 assign Reset = DAC_RST_IN  || DAC_RST_IN2 || DSP_RST_IN;
+red_pitaya_reset_sync dsp_reset_sync (DSP_CLK_IN, Reset, DspReset);
+red_pitaya_reset_sync adc_reset_sync (ADC_CLK_IN, Reset, AdcReset);
 
 //Registered DAC data
 reg [15:0] sDac0DataIIn;
@@ -47,8 +51,8 @@ reg sDacDataValidIn;
 
 //Register in DAC Data. This also converts from signed to
 //unsigned
-always @(posedge DSP_CLK_IN or posedge Reset) begin
-  if (Reset == 1'b1) begin
+always @(posedge DSP_CLK_IN or posedge DspReset) begin
+  if (DspReset == 1'b1) begin
     sDac0DataIIn[15:0] <= 16'b0;
     sDac1DataQIn[15:0] <= 16'b0;
     sDacDataValidIn <= 1'b0;
@@ -95,14 +99,14 @@ dac_data_fifo dac_data_fifo_inst(
 
 //CDC FIFO write and read control signals
 //gated with DAC data valid, FIFO Full and DSP reset
-assign FifoWrEn = sDacDataValidIn && (Reset == 1'b0) && (FifoFull == 1'b0);
+assign FifoWrEn = sDacDataValidIn && (DspReset == 1'b0) && (FifoFull == 1'b0);
 
 
 //This process generates the FIFO read enable signal and
 //delays the FIFO read enable signal by one clock cycle to align with
 //the data
-always @(posedge ADC_CLK_IN or posedge Reset) begin
-  if (Reset == 1'b1) begin
+always @(posedge ADC_CLK_IN or posedge AdcReset) begin
+  if (AdcReset == 1'b1) begin
     FifoRdEn <= 1'b0;
     FifoRdEnD1 <= 1'b0;
   end else begin
@@ -121,9 +125,9 @@ end
 // TODO set parameter #(.DDR_CLK_EDGE ("SAME_EDGE"))
 ODDR oddr_dac_clk          (.Q(DAC_IQCLK), .D1(1'b0), .D2(1'b1), .C(DAC_CLK_P_IN), .CE(1'b1), .R(1'b0), .S(1'b0));
 ODDR oddr_dac_wrt          (.Q(DAC_IQWRT), .D1(1'b0), .D2(1'b1), .C(DAC_CLK_IN), .CE(1'b1), .R(1'b0), .S(1'b0));
-ODDR oddr_dac_sel          (.Q(DAC_IQSEL), .D1(1'b0), .D2(1'b1), .C(ADC_CLK_IN), .CE(1'b1), .R(Reset), .S(1'b0));
-ODDR oddr_dac_rst          (.Q(DAC_IQRESET), .D1(Reset), .D2(Reset), .C(ADC_CLK_IN), .CE(1'b1), .R(1'b0), .S(1'b0));
-ODDR oddr_dac_dat [NUM_OF_BITS-1:0] (.Q(DAC_DATA_OUT), .D1(FifoDataOut[NUM_OF_BITS-1:0]), .D2(FifoDataOut[NUM_OF_BITS+15:16]), .C(ADC_CLK_IN), .CE(1'b1), .R(Reset), .S(1'b0));
+ODDR oddr_dac_sel          (.Q(DAC_IQSEL), .D1(1'b0), .D2(1'b1), .C(ADC_CLK_IN), .CE(1'b1), .R(AdcReset), .S(1'b0));
+ODDR oddr_dac_rst          (.Q(DAC_IQRESET), .D1(AdcReset), .D2(AdcReset), .C(ADC_CLK_IN), .CE(1'b1), .R(1'b0), .S(1'b0));
+ODDR oddr_dac_dat [NUM_OF_BITS-1:0] (.Q(DAC_DATA_OUT), .D1(FifoDataOut[NUM_OF_BITS-1:0]), .D2(FifoDataOut[NUM_OF_BITS+15:16]), .C(ADC_CLK_IN), .CE(1'b1), .R(AdcReset), .S(1'b0));
 //ODDR oddr_dac_dat [NUM_OF_BITS-1:0] (.Q(DAC_DATA_OUT), .D1(FifoDataOut[NUM_OF_BITS-1:0]), .D2(FifoDataOut[NUM_OF_BITS-1:0]), .C(ADC_CLK_IN), .CE(1'b1), .R(Reset), .S(1'b0));
 
 endmodule

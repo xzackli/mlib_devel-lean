@@ -18,7 +18,7 @@ class red_pitaya(YellowBlock):
             "sys_clk",
             "sys_clk90",
             "sys_clk180",
-            "sysclk_270",
+            "sys_clk270",
         ]
 
         self.blkdesign = '{:s}_bd'.format(self.platform.conf['name'])
@@ -76,7 +76,7 @@ class red_pitaya(YellowBlock):
 
         inst_infr = top.get_instance('red_pitaya_infrastructure', 'red_pitaya_infr_inst')
         inst_infr.add_parameter('MULTIPLY', clkparams[0])
-        inst_infr.add_parameter('DIVIDE',   clkparams[1])
+        inst_infr.add_parameter('DIVIDE',   int(clkparams[1]))
         inst_infr.add_parameter('DIVCLK',   clkparams[2])
         inst_infr.add_port('adc_clk_in',       "ADC_CLK_IN_P", dir='in',  width=1, parent_port=True)
         inst_infr.add_port('dsp_clk',          "sys_clk",      dir='out', width=1, parent_sig=False)
@@ -91,7 +91,7 @@ class red_pitaya(YellowBlock):
         inst_infr.add_port('adc_rst',          "adc_rst",      dir='out', width=1)
         inst_infr.add_port('dac_clk_250',      "dac_clk",      dir='out', width=1)
         inst_infr.add_port('dac_clk_250_p315', "dac_clk_p",    dir='out', width=1)
-        inst_infr.add_port('dac_rst',          "dac_rst ",     dir='out', width=1)
+        inst_infr.add_port('dac_rst',          "dac_rst",      dir='out', width=1)
 
 
     def gen_children(self):
@@ -148,18 +148,10 @@ class red_pitaya(YellowBlock):
         #return const_list
 
     def gen_tcl_cmds(self):
-        tcl_cmds = {}
-        tcl_cmds['pre_synth'] = []
-        """
-        Add a block design to project with wrapper via its exported tcl script.
-        1. Source the tcl script.
-        2. Generate the block design via generate_target.
-        3. Have vivado make an HDL wrapper around the block design.
-        4. Add the wrapper HDL file to project.
-        """
-        tcl_cmds['pre_synth'] += ['source {}'.format(self.hdl_root + '/infrastructure/red_pitaya.tcl')]
-        tcl_cmds['pre_synth'] += ['generate_target all [get_files [get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s/%s.bd]' % (self.blkdesign, self.blkdesign)]
-        tcl_cmds['pre_synth'] += ['make_wrapper -files [get_files [get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s/%s.bd] -top' % (self.blkdesign, self.blkdesign)]
-        tcl_cmds['pre_synth'] += ['add_files -norecurse [get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s/hdl/%s_wrapper.vhd' % (self.blkdesign, self.blkdesign)]
-        tcl_cmds['pre_synth'] += ['update_compile_order -fileset sources_1']
-        return tcl_cmds
+        # The sourced script selects, constructs and saves the block design.
+        return {'pre_synth': [
+            'source {%s/infrastructure/red_pitaya.tcl}' % self.hdl_root,
+            'generate_target all $red_pitaya_bd_file',
+            'make_wrapper -files $red_pitaya_bd_file -top -import',
+            'update_compile_order -fileset sources_1',
+        ]}

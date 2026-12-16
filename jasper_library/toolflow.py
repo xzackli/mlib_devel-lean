@@ -17,6 +17,7 @@ from functools import partial
 import casper_platform as platform
 import yellow_blocks.yellow_block as yellow_block
 from yellow_blocks.exception_constr import exception_constr, stale_exception_constraint
+from yellow_blocks.xsg import xsg
 import blockdesign
 import verilog
 from constraints import PortConstraint, ClockConstraint, GenClockConstraint, \
@@ -388,8 +389,9 @@ class Toolflow(object):
                     self.peripherals[key]['hw_sys'].split(':')[0])
                 # self.backend.plat = self.plat
                 self.clk_src = self.peripherals[key]['clk_src']
-                # in MHz
-                self.clk_rate = float(self.peripherals[key]['clk_rate'])
+                # Peripherals may read these rates before the XSG block is built.
+                xsg.configure_platform_clock(self.plat, self.peripherals[key])
+                self.clk_rate = self.plat.user_clk_rate
                 return
         raise Exception('self.peripherals does not contain anything '
                         'tagged xps:xsg')
@@ -2215,14 +2217,16 @@ proc puts_red {s} {
             # its additions are in `gen_tcl_cmds` using the `pre_synth` stage. We need to then capture those additions first.
             # Also, either rfdc needs to be migrated using a `modify_bd` method or determine if it better that all block
             # design implementation work be contained within `gen_tcl_cmds`
-            self.add_tcl_cmd('save_bd_design', stage='pre_synth')
-            self.add_tcl_cmd('validate_bd_design', stage='pre_synth')
-            bd_dir = '[get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s' % self.bd_name
-            bd_file = '[get_files [list %s/%s.bd]]' % (bd_dir, self.bd_name)
-            self.add_tcl_cmd('generate_target all %s' % bd_file, stage='pre_synth')
-            self.add_tcl_cmd('make_wrapper -files %s -top' % bd_file, stage='pre_synth')
-            self.add_tcl_cmd('add_files -norecurse [list %s/hdl/%s_wrapper.vhd]' % (bd_dir, self.bd_name), stage='pre_synth')
-            self.add_tcl_cmd('update_compile_order -fileset sources_1', stage='pre_synth')
+            # Red Pitaya generates output products in its yellow block Tcl hook.
+            if plat.name != 'red_pitaya':
+                self.add_tcl_cmd('save_bd_design', stage='pre_synth')
+                self.add_tcl_cmd('validate_bd_design', stage='pre_synth')
+                bd_dir = '[get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s' % self.bd_name
+                bd_file = '[get_files [list %s/%s.bd]]' % (bd_dir, self.bd_name)
+                self.add_tcl_cmd('generate_target all %s' % bd_file, stage='pre_synth')
+                self.add_tcl_cmd('make_wrapper -files %s -top' % bd_file, stage='pre_synth')
+                self.add_tcl_cmd('add_files -norecurse [list %s/hdl/%s_wrapper.vhd]' % (bd_dir, self.bd_name), stage='pre_synth')
+                self.add_tcl_cmd('update_compile_order -fileset sources_1', stage='pre_synth')
 
             # Determine if the design meets timing or not
             self.add_tcl_cmd('check_timing impl_1', stage='promgen') # promgen so the error comes last

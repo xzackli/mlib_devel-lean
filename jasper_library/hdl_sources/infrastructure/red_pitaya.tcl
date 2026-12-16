@@ -26,14 +26,14 @@ set current_vivado_version [version -short]
 if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
    puts ""
    if { [string compare $scripts_vivado_version $current_vivado_version] > 0 } {
-      catch {common::send_gid_msg -ssname BD::TCL -id 2042 -severity "ERROR" " This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Sourcing the script failed since it was created with a future version of Vivado."}
-
+      set version_id 2042
+      set version_error "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Sourcing the script failed since it was created with a future version of Vivado."
    } else {
-     catch {common::send_gid_msg -ssname BD::TCL -id 2041 -severity "ERROR" "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Please run the script in Vivado <$scripts_vivado_version> then open the design in Vivado <$current_vivado_version>. Upgrade the design by running \"Tools => Report => Report IP Status...\", then run write_bd_tcl to create an updated script."}
-
+      set version_id 2041
+      set version_error "This script was generated using Vivado <$scripts_vivado_version> and is being run in <$current_vivado_version> of Vivado. Please run the script in Vivado <$scripts_vivado_version> then open the design in Vivado <$current_vivado_version>. Upgrade the design by running \"Tools => Report => Report IP Status...\", then run write_bd_tcl to create an updated script."
    }
-
-   return 1
+   catch {common::send_gid_msg -ssname BD::TCL -id $version_id -severity "ERROR" $version_error}
+   return -code error $version_error
 }
 
 ################################################################
@@ -53,76 +53,39 @@ if { $list_projs eq "" } {
 }
 
 
-# CHANGE DESIGN NAME HERE
 variable design_name
-set design_name red_pitaya
+set design_name red_pitaya_bd
+if { [info exists jbd_name] && $jbd_name ne "" } {
+   set design_name $jbd_name
+}
 
-# If you do not already have an existing IP Integrator design open,
-# you can create a design using the following command:
-#    create_bd_design $design_name
-
-# Creating design if needed
-set errMsg ""
-set nRet 0
-
-set cur_design [current_bd_design -quiet]
-set list_cells [get_bd_cells -quiet]
-
-if { ${design_name} eq "" } {
-   # USE CASES:
-   #    1) Design_name not set
-
-   set errMsg "Please set the variable <design_name> to a non-empty value."
-   set nRet 1
-
-} elseif { ${cur_design} ne "" && ${list_cells} eq "" } {
-   # USE CASES:
-   #    2): Current design opened AND is empty AND names same.
-   #    3): Current design opened AND is empty AND names diff; design_name NOT in project.
-   #    4): Current design opened AND is empty AND names diff; design_name exists in project.
-
-   if { $cur_design ne $design_name } {
-      common::send_gid_msg -ssname BD::TCL -id 2001 -severity "INFO" "Changing value of <design_name> from <$design_name> to <$cur_design> since current design is empty."
-      set design_name [get_property NAME $cur_design]
+# Select only the design whose wrapper Jasper instantiates.
+set red_pitaya_bd_file [get_files -quiet ${design_name}.bd]
+if {[llength $red_pitaya_bd_file] > 1} {
+   return -code error "Multiple project files match <${design_name}.bd>."
+}
+if { [current_bd_design -quiet] ne $design_name } {
+   if { [get_bd_designs -quiet $design_name] eq "" } {
+      if { $red_pitaya_bd_file eq "" } {
+         create_bd_design $design_name
+         set red_pitaya_bd_file [get_files -quiet ${design_name}.bd]
+      } else {
+         open_bd_design [lindex $red_pitaya_bd_file 0]
+      }
    }
-   common::send_gid_msg -ssname BD::TCL -id 2002 -severity "INFO" "Constructing design in IPI design <$cur_design>..."
-
-} elseif { ${cur_design} ne "" && $list_cells ne "" && $cur_design eq $design_name } {
-   # USE CASES:
-   #    5) Current design opened AND has components AND same names.
-
-   set errMsg "Design <$design_name> already exists in your project, please set the variable <design_name> to another value."
-   set nRet 1
-} elseif { [get_files -quiet ${design_name}.bd] ne "" } {
-   # USE CASES: 
-   #    6) Current opened design, has components, but diff names, design_name exists in project.
-   #    7) No opened design, design_name exists in project.
-
-   set errMsg "Design <$design_name> already exists in your project, please set the variable <design_name> to another value."
-   set nRet 2
-
-} else {
-   # USE CASES:
-   #    8) No opened design, design_name not in project.
-   #    9) Current opened design, has components, but diff names, design_name not in project.
-
-   common::send_gid_msg -ssname BD::TCL -id 2003 -severity "INFO" "Currently there is no design <$design_name> in project, so creating one..."
-
-   create_bd_design $design_name
-
-   common::send_gid_msg -ssname BD::TCL -id 2004 -severity "INFO" "Making design <$design_name> as current_bd_design."
    current_bd_design $design_name
-
+}
+if {[llength $red_pitaya_bd_file] != 1} {
+   return -code error "Could not find the project file for block design <$design_name>."
 }
 
-common::send_gid_msg -ssname BD::TCL -id 2005 -severity "INFO" "Currently the variable <design_name> is equal to \"$design_name\"."
-
-if { $nRet != 0 } {
-   catch {common::send_gid_msg -ssname BD::TCL -id 2006 -severity "ERROR" $errMsg}
-   return $nRet
+current_bd_instance /
+if { [get_bd_cells -quiet] ne "" || [get_bd_ports -quiet] ne "" ||
+     [get_bd_intf_ports -quiet] ne "" || [get_bd_nets -quiet] ne "" ||
+     [get_bd_intf_nets -quiet] ne "" } {
+   return -code error "Block design <$design_name> already contains objects. An empty design is required."
 }
 
-set bCheckIPsPassed 1
 ##################################################################
 # CHECK IPs
 ##################################################################
@@ -145,15 +108,10 @@ xilinx.com:ip:axi_protocol_converter:2.1\
    }
 
    if { $list_ips_missing ne "" } {
-      catch {common::send_gid_msg -ssname BD::TCL -id 2012 -severity "ERROR" "The following IPs are not found in the IP Catalog:\n  $list_ips_missing\n\nResolution: Please add the repository containing the IP(s) to the project." }
-      set bCheckIPsPassed 0
+      set ip_error "The following IPs are not found in the IP Catalog:\n  $list_ips_missing\n\nResolution: Please add the repository containing the IP(s) to the project."
+      catch {common::send_gid_msg -ssname BD::TCL -id 2012 -severity "ERROR" $ip_error}
+      return -code error $ip_error
    }
-
-}
-
-if { $bCheckIPsPassed != 1 } {
-  common::send_gid_msg -ssname BD::TCL -id 2023 -severity "WARNING" "Will not continue with creation of design due to the error(s) above."
-  return 3
 }
 
 ##################################################################

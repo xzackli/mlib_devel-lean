@@ -40,11 +40,16 @@ class xsg(YellowBlock):
        YellowBlock.provides mechanism.
 
     """
+    @staticmethod
+    def configure_platform_clock(platform, params):
+        platform.user_clk_rate = float(params['clk_rate'])
+        platform.rfdc_clk_label = params.get('rfdc_clk_label')
+
     def initialize(self):
         '''
         Things the toolflow has to know. eg, clocks needed/provided
         '''
-        self.platform.user_clk_rate = self.clk_rate
+        self.configure_platform_clock(self.platform, self.blk)
         self.requires.append(self.clk_src)
         self.requires.append(self.clk_src+'90')
         self.requires.append(self.clk_src+'180')
@@ -72,5 +77,9 @@ class xsg(YellowBlock):
         top.assign_signal('user_clk90', self.clk_src+'90')
         top.assign_signal('user_clk180',self.clk_src+'180')
         top.assign_signal('user_clk270',self.clk_src+'270')
+
+        if self.platform.name == 'red_pitaya' and self.clk_src in ('sys_clk', 'adc_clk'):
+            top.add_signal('user_rst')
+            top.assign_signal('user_rst', 'sys_rst' if self.clk_src == 'sys_clk' else 'adc_rst')
 
         top.add_signal('sys_clk', attributes={'keep': '"true"'})

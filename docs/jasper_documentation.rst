@@ -400,7 +400,8 @@ First, a platform YAML file needs to be added to ``jasper_library/platforms/`` m
 Second, a platform yellow block python class is required.
 The class name should match your platform name (lower case), and the class should be stored in the file ``jasper_library/yellow_blocks/<platform>.py``.
 
-The ``YellowBlock`` class for the SNAP board is:
+This excerpt shows the SNAP board's ``YellowBlock`` class. The full implementation in
+``jasper_library/yellow_blocks/snap.py`` also checks that ``sys_clk`` is set to 100 MHz.
 
 .. code-block:: python
 
@@ -411,8 +412,9 @@ The ``YellowBlock`` class for the SNAP board is:
        def initialize(self):
            self.add_source('infrastructure')
            self.add_source('wbs_arbiter')
-           # 32-bit addressing => second half of 32 MByte memory. See UG470 v1.11 Table 7.2, Note 1
-           self.usermemaddr = 0x800000  >> 8 
+           # SNAP's raw user-image slot and its boot-register encoding.
+           self.secondary_image_offset = 0x00800000
+           self.usermemaddr = self.secondary_image_offset >> 8
            self.golden = False
 
        def modify_top(self,top):
@@ -465,7 +467,7 @@ The ``YellowBlock`` class for the SNAP board is:
            # microblaze code makes it into top.bin, and hence top.bof
            tcl_cmds['promgen'] = []
            tcl_cmds['promgen'] += ['write_cfgmem  -format mcs -size 32 -interface SPIx4 -loadbit "up 0x0 ./myproj.runs/impl_1/top.bit " -checksum -file "./myproj.runs/impl_1/top.mcs" -force']
-           tcl_cmds['promgen'] += ['write_cfgmem  -format mcs -size 32 -interface SPIx4 -loadbit "up 0x%.7x ./myproj.runs/impl_1/top.bit " -checksum -file "./myproj.runs/impl_1/top_0x%x.mcs" -force' % (self.usermemaddr, self.usermemaddr)]
+           tcl_cmds['promgen'] += ['write_cfgmem  -format mcs -size 32 -interface SPIx4 -loadbit "up 0x%08x ./myproj.runs/impl_1/top.bit " -checksum -file "./myproj.runs/impl_1/top_0x%x.mcs" -force' % (self.secondary_image_offset, self.secondary_image_offset)]
            tcl_cmds['promgen'] += ['write_cfgmem  -format bin -size 32 -interface SPIx4 -loadbit "up 0x0 ./myproj.runs/impl_1/top.bit " -checksum -file "./myproj.runs/impl_1/top.bin" -force']
            return tcl_cmds
 

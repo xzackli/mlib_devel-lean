@@ -144,6 +144,8 @@ pending = fopen(fid);
 cleanup = onCleanup(@() discard_pending_output(fid, pending));
 
 fprintf(fid, 'format_version: 1\nyellow_blocks:\n');
+tags = cellfun(@(block) get_param(block, 'Tag'), xps_blks, 'UniformOutput', false);
+has_rfdc = any(strcmp(tags, 'xps:rfdc'));
 for n = 1:length(xps_blks)
     % Save all the user specified parameters ('DialogParameters')
     % as well as the tag name, which identifies the block to the rest
@@ -152,7 +154,7 @@ for n = 1:length(xps_blks)
     fields = fieldnames(block_params);
     mask_names = get_param(xps_blks{n}, 'MaskNames');
     mask_styles = get_param(xps_blks{n}, 'MaskStyles');
-    tag = get_param(xps_blks{n}, 'Tag');
+    tag = tags{n};
     fprintf(fid, '  %s:\n', yaml_sanitize(xps_blks{n}));
     fprintf(fid, '    name: %s\n', yaml_sanitize(get_param(xps_blks{n}, 'Name')));
     fprintf(fid, '    fullpath: %s\n', yaml_sanitize(xps_blks{n}));
@@ -162,9 +164,21 @@ for n = 1:length(xps_blks)
     end
     for m = 1:length(fields)
         field = fields{m};
+        name = field;
         style = mask_styles(strcmp(mask_names, field));
         try
-            val = eval_param(xps_blks{n}, fields{m});
+            if strcmp(xps_blks{n}, xps_xsg_blks{1}) && any(strcmp(name, {'clk_rate', 'sample_period'}))
+                timing_value = platform_timing_value(xps_blks{n}, name);
+                if has_rfdc && strcmp(name, 'clk_rate')
+                    % Match the MHz label produced by update_axis_clk_label.
+                    fprintf(fid, '    rfdc_clk_label: %s\n', num2str(round(timing_value, 3)));
+                end
+                val = sprintf('%.17g', timing_value);
+                fprintf(fid, '    %s: %s\n', name, val);
+                continue;
+            else
+                val = eval_param(xps_blks{n}, fields{m});
+            end
         catch exp
             error('ERROR: %s\n\nblock(%s) param(%s) could not be evaluated.\n', exp.message, xps_blks{n}, field);
         end

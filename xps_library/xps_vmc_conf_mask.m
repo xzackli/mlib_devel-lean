@@ -1,4 +1,4 @@
-function [] = xps_vmc_conf_mask_init()
+function [] = xps_vmc_conf_mask()
 if ~strcmp(bdroot, 'xps_library')
     vmchub_blk = find_system(gcs, 'SearchDepth', 1,'FollowLinks','on','LookUnderMasks','all','Tag','genX');
     if length(vmchub_blk) == 1

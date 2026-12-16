@@ -1,6 +1,6 @@
 module red_pitaya_infrastructure #(
         parameter MULTIPLY = 1,
-        parameter DIVIDE   = 1,
+        parameter integer DIVIDE = 1,
         parameter DIVCLK   = 1
     ) (
         //input  sys_clk_buf_n,
@@ -66,9 +66,9 @@ module red_pitaya_infrastructure #(
         .CLKOUT4_PHASE      (0.0),
         .CLKOUT5_PHASE      (0.0),
         .CLKOUT6_PHASE      (0.0),
-        .CLKOUT1_DIVIDE     (12),
-        .CLKOUT2_DIVIDE     (12),
-        .CLKOUT3_DIVIDE     (12),
+        .CLKOUT1_DIVIDE     (DIVIDE),
+        .CLKOUT2_DIVIDE     (DIVIDE),
+        .CLKOUT3_DIVIDE     (DIVIDE),
         .CLKOUT4_DIVIDE     (1),
         .CLKOUT5_DIVIDE     (1),
         .CLKOUT6_DIVIDE     (1),
@@ -155,9 +155,28 @@ module red_pitaya_infrastructure #(
       .O({dsp_clk,      dsp_clk_p90,      dsp_clk_p180,      dsp_clk_p270,      adc_clk_125,      dac_clk_250     , dac_clk_250_p315     , adc_clk_p90,      adc_clk_p180,      adc_clk_p270})
     );
     
-    // TODO: Check this logic and look a the resets
-    assign user_rst = !(adc_mmcm_lock & dsp_mmcm_lock);
-    assign adc_rst  = !(adc_mmcm_lock & dsp_mmcm_lock);
-    assign dac_rst  = !(adc_mmcm_lock & dsp_mmcm_lock);
+    wire clocks_unlocked = !(adc_mmcm_lock & dsp_mmcm_lock);
+    red_pitaya_reset_sync dsp_reset_sync (dsp_clk, clocks_unlocked, dsp_rst);
+    red_pitaya_reset_sync adc_reset_sync (adc_clk_125, clocks_unlocked, adc_rst);
+
+    // The DAC read path and data outputs use the 125 MHz ADC clock.
+    assign dac_rst = adc_rst;
+
+endmodule
+
+module red_pitaya_reset_sync (
+    input clk,
+    input async_rst,
+    output rst
+);
+    // Assert even if the clock has stopped, then release on its own edges.
+    (* ASYNC_REG = "TRUE" *) reg [1:0] sync = 2'b11;
+    always @(posedge clk or posedge async_rst) begin
+        if (async_rst)
+            sync <= 2'b11;
+        else
+            sync <= {sync[0], 1'b0};
+    end
+    assign rst = sync[1];
 
 endmodule

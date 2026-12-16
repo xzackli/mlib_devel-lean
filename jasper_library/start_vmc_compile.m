@@ -35,7 +35,20 @@ else
     error('Only can have one platform yellow block block in the design');
 end
 [hw_sys, hw_subsys] = xps_get_hw_plat(get_param(platform,'hw_sys'));
-clk_rate = str2double(get_param(platform, 'clk_rate'));
+clk_rate = platform_timing_value(platform, 'clk_rate');
+if strcmpi(hw_sys, 'SNAP') && strcmp(get_param(platform, 'clk_src'), 'sys_clk')
+    % Match the tolerance in the SNAP Python yellow block (in MHz).
+    if abs(clk_rate - 100) > 1e-9
+        error('SNAP sys_clk is fixed at 100 MHz. Set clk_rate to 100 MHz or select adc0_clk.');
+    end
+    clk_rate = 100;
+end
+clk_period = 1000/clk_rate;
+validateattributes(clk_period, {'double'}, {'finite'}, mfilename, 'FPGA clock period');
+sample_period = 1;
+if isfield(get_param(platform, 'DialogParameters'), 'sample_period')
+    sample_period = platform_timing_value(platform, 'sample_period');
+end
 vmchub_set_param(vmchub, gcs, 'SelectHardware', hw_subsys);
 % use legacy hdl mode
 % TODO: remove legacy treatment and use model composer features
@@ -47,8 +60,8 @@ vmchub_set_param(vmchub, sys, 'SelectSubsystem', 1)
 % A subsystem needs to be selected before the following parameters are can be
 % set. To When treating model composer as a legacy system generator HDL design 
 vmchub_set_param(vmchub, gcs, 'HardwareDescription', 'VHDL');
-vmchub_set_param(vmchub, gcs, 'FPGAClockPeriod', num2str(1000/clk_rate));
-vmchub_set_param(vmchub, gcs, 'SimulinkSystemPeriod', num2str(1));
+vmchub_set_param(vmchub, gcs, 'FPGAClockPeriod', sprintf('%.17g', clk_period));
+vmchub_set_param(vmchub, gcs, 'SimulinkSystemPeriod', sprintf('%.17g', sample_period));
 vmchub_set_param(vmchub, gcs, 'ClockPinLocation', 'd7hack')
 
 % move into compile directory

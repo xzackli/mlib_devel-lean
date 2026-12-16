@@ -38,8 +38,12 @@ reg sAdcDataValidIn;
 reg [4:0] sAdcClkCount;
 
 wire Reset;
+wire AdcReset;
+wire DspReset;
 
 assign Reset = ADC_RST_IN  || ADC_RST_IN2;
+red_pitaya_reset_sync adc_reset_sync (ADC_CLK_IN, Reset, AdcReset);
+red_pitaya_reset_sync dsp_reset_sync (DSP_CLK_IN, Reset || DSP_RST_IN, DspReset);
 //Just for debugging on external logic analyser
 //assign ADC_LA_CLK = DSP_CLK_IN;
 
@@ -47,8 +51,8 @@ assign Reset = ADC_RST_IN  || ADC_RST_IN2;
 //a pipeline of 16 clock cycles before asserting data
 //valid in. This also converts from offset binary to
 //twos complement (inverts MSB)
-always @(posedge ADC_CLK_IN or posedge Reset) begin
-  if (Reset == 1'b1) begin
+always @(posedge ADC_CLK_IN or posedge AdcReset) begin
+  if (AdcReset == 1'b1) begin
     sAdc0DataIIn[15:0] <= 16'b0;
     sAdc1DataQIn[15:0] <= 16'b0;
     sAdcDataValidIn <= 1'b0;
@@ -66,8 +70,8 @@ always @(posedge ADC_CLK_IN or posedge Reset) begin
       sAdc0DataIIn <= {ADC_DATA_IN1[NUM_OF_BITS-1], ~ADC_DATA_IN1[NUM_OF_BITS-2:0]}; 
       sAdc1DataQIn <= {ADC_DATA_IN2[NUM_OF_BITS-1], ~ADC_DATA_IN2[NUM_OF_BITS-2:0]};
     end else begin
-      sAdc0DataIIn <= {{{16-NUM_OF_BITS}{1'b0}},ADC_DATA_IN1[NUM_OF_BITS-1], ~ADC_DATA_IN1[NUM_OF_BITS-2:0]}; 
-      sAdc1DataQIn <= {{{16-NUM_OF_BITS}{1'b0}},ADC_DATA_IN2[NUM_OF_BITS-1], ~ADC_DATA_IN2[NUM_OF_BITS-2:0]};    
+      sAdc0DataIIn <= {{(16-NUM_OF_BITS){1'b0}},ADC_DATA_IN1[NUM_OF_BITS-1], ~ADC_DATA_IN1[NUM_OF_BITS-2:0]};
+      sAdc1DataQIn <= {{(16-NUM_OF_BITS){1'b0}},ADC_DATA_IN2[NUM_OF_BITS-1], ~ADC_DATA_IN2[NUM_OF_BITS-2:0]};
     end
   end  
 end
@@ -77,6 +81,7 @@ wire FifoFull;
 wire FifoWrEn;
 reg FifoRdEn;
 reg FifoRdEnD1;
+wire FifoRead = FifoRdEn && !FifoEmpty;
 wire [31:0] FifoDataIn;
 wire [31:0] FifoDataOut;
 
@@ -88,7 +93,7 @@ adc_data_fifo adc_data_fifo_inst(
  .rd_clk(DSP_CLK_IN),
  .din(FifoDataIn),
  .wr_en(FifoWrEn),
- .rd_en(FifoRdEn),
+ .rd_en(FifoRead),
  .dout(FifoDataOut),
  .full(FifoFull),
  .empty(FifoEmpty)
@@ -97,27 +102,19 @@ adc_data_fifo adc_data_fifo_inst(
 
 //CDC FIFO write and read control signals
 //gated with ADC data valid, FIFO Full and ADC reset
-assign FifoWrEn = sAdcDataValidIn && (Reset == 1'b0) && (FifoFull == 1'b0);
+assign FifoWrEn = sAdcDataValidIn && (AdcReset == 1'b0) && (FifoFull == 1'b0);
 
 //FIFO ADC Input data
 assign FifoDataIn = {sAdc1DataQIn,sAdc0DataIIn};
 
-//This process generates the FIFO read enable signal and
-//delays the FIFO read enable signal by one clock cycle to align with
-//the data
-always @(posedge DSP_CLK_IN or posedge DSP_RST_IN) begin
-  if (DSP_RST_IN == 1'b1) begin
+// Align data valid with a successful read from the standard FIFO.
+always @(posedge DSP_CLK_IN or posedge DspReset) begin
+  if (DspReset) begin
     FifoRdEn <= 1'b0;
     FifoRdEnD1 <= 1'b0;
   end else begin
-    //There is a data delay of one clock cycle when the FIFO read is asserted 
-    FifoRdEnD1 <= FifoRdEn;
-    //If FIFO empty then disable FIFO read enable signal
-    if (FifoEmpty == 1'b1) begin
-      FifoRdEn <= 1'b0; 
-    end else begin
-      FifoRdEn <= 1'b1;     
-    end
+    FifoRdEn <= !FifoEmpty;
+    FifoRdEnD1 <= FifoRead;
   end  
 end
 

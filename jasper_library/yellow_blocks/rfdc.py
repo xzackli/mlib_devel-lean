@@ -7,6 +7,7 @@ from helpers import tcl_word
 import math
 import os
 import struct
+from math import floor
 from six import iteritems
 import re
 
@@ -403,14 +404,37 @@ class rfdc(YellowBlock):
       rate = math.nan
     if isinstance(value, bool) or not math.isfinite(rate) or rate <= 0:
       self.throw_error('Invalid RFDC AXI stream clock on tile {}: {!r}'.format(index, value))
-    platform_rate = self.platform.user_clk_rate
-    print("platform clk rate={:.3f}, rfdc clk={:.3f}".format(platform_rate, rate))
-    # The mask label and Vivado Fabric_Freq both carry three decimal places in MHz.
-    if format(rate, '.3f') != format(platform_rate, '.3f'):
-      self.throw_error('RFDC AXI stream clock on tile {} is {:.3f} MHz and does not match '
-                       'the platform clock of {:.3f} MHz'.format(index, rate, platform_rate))
+    self._validate_tile_clock(index, rate)
     tile.axi_stream_clk = rate
 
+
+  @staticmethod
+  def _legacy_clock_khz(rate_mhz):
+    # Older .per files carry only the timing rate. A half-kHz tie can be
+    # represented by the nearest double in MHz or by the scaled kHz value.
+    khz = rate_mhz * 1000
+    lower = floor(khz)
+    midpoint = lower + 0.5
+    if khz >= midpoint or rate_mhz >= midpoint / 1000:
+      return lower + 1
+    return lower
+
+  def _validate_tile_clock(self, tidx, tile_rate):
+    platform_rate = self.platform.user_clk_rate
+    platform_label = getattr(self.platform, 'rfdc_clk_label', None)
+    if platform_label is not None:
+      expected_label = float(platform_label)
+      matches = tile_rate == expected_label
+    else:
+      platform_khz = self._legacy_clock_khz(platform_rate)
+      expected_label = platform_khz / 1000.0
+      matches = self._legacy_clock_khz(tile_rate) == platform_khz
+    print("platform clk rate={}, rfdc clk={:.3f}".format(platform_rate, tile_rate))
+    if not matches:
+      self.throw_error(
+        '\n\nERROR: expected rfdc core axi stream clock rate {:.3f} MHz on tile {:d} '
+        'does not match platform selected clock rate of {} MHz ({:.3f} MHz label).\n'.format(
+            tile_rate, tidx, platform_rate, expected_label))
 
   def modify_top(self, top):
     # instantiate rfdc
