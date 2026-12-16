@@ -125,33 +125,73 @@ if ~isempty(strfind(simulink_path, ' '))
     error('Working directory has a space in the pathname.');
 end
 
-% open a file to write block parameters to
-fprintf('Opening output file: %s\n', output_fname);
-fid = fopen(output_fname, 'w');
+delay_widths = exception_delay_widths(this_sys, xps_blks);
 
-fprintf(fid, 'yellow_blocks:\n');
+% Stage the document beside the cache so a failed export preserves the
+% previous complete file, including when validation fails mid-document.
+output_dir = fileparts(output_fname);
+if isempty(output_dir)
+    output_dir = pwd;
+end
+if exist(output_fname, 'dir') == 7
+    error('Expected an output file, got directory %s.', output_fname);
+end
+[fid, message] = fopen(tempname(output_dir), 'w');
+if fid == -1
+    error('Could not stage %s: %s', output_fname, message);
+end
+pending = fopen(fid);
+cleanup = onCleanup(@() discard_pending_output(fid, pending));
+
+fprintf(fid, 'format_version: 1\nyellow_blocks:\n');
 for n = 1:length(xps_blks)
     % Save all the user specified parameters ('DialogParameters')
     % as well as the tag name, which identifies the block to the rest
     % of the toolflow
     block_params = get_param(xps_blks{n}, 'DialogParameters');
     fields = fieldnames(block_params);
-    fprintf(fid, '  %s:\n', xps_blks{n});
-    fprintf(fid, '    %s: %s\n', 'name', get_param(xps_blks{n}, 'Name'));
-    fprintf(fid, '    %s: %s\n', 'fullpath', xps_blks{n});
-    fprintf(fid, '    %s: %s\n', 'tag', get_param(xps_blks{n}, 'Tag'));
+    mask_names = get_param(xps_blks{n}, 'MaskNames');
+    mask_styles = get_param(xps_blks{n}, 'MaskStyles');
+    tag = get_param(xps_blks{n}, 'Tag');
+    fprintf(fid, '  %s:\n', yaml_sanitize(xps_blks{n}));
+    fprintf(fid, '    name: %s\n', yaml_sanitize(get_param(xps_blks{n}, 'Name')));
+    fprintf(fid, '    fullpath: %s\n', yaml_sanitize(xps_blks{n}));
+    fprintf(fid, '    tag: %s\n', yaml_sanitize(tag));
+    if delay_widths(n) > 0
+        fprintf(fid, '    delay_width: %d\n', delay_widths(n));
+    end
     for m = 1:length(fields)
+        field = fields{m};
+        style = mask_styles(strcmp(mask_names, field));
         try
             val = eval_param(xps_blks{n}, fields{m});
         catch exp
-            error('ERROR: %s\n\nblock(%s) param(%s) could not be evaluated.\n', exp, xps_blks{n}, fields{m});
+            error('ERROR: %s\n\nblock(%s) param(%s) could not be evaluated.\n', exp.message, xps_blks{n}, field);
         end
-        try
-            val = num2str(val);
-        catch
-            % pass
+        if strcmp(tag, 'xps:sw_reg') && strcmp(field, 'init_val') && ...
+                strcmp(get_param(xps_blks{n}, 'io_dir'), 'From Processor')
+            if ischar(val) || isstring(val)
+                val = hex2dec(val);
+            end
+            if islogical(val), val = double(val); end
+            validateattributes(val, {'numeric'}, {'scalar', 'real', 'integer', 'nonnegative', '<=', double(intmax('uint32'))}, ...
+                'gen_block_file', [xps_blks{n}, ' init_val']);
+            val = uint32(val);
+        elseif strcmp(tag, 'xps:ddr4') && strcmp(field, 'width')
+            % The DDR4 mask stores its selected width as unevaluated text.
+            if ischar(val) || isstring(val)
+                val = str2double(val);
+            end
+            validateattributes(val, {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+                'gen_block_file', [xps_blks{n}, ' width']);
+        elseif any(strcmp(style, 'checkbox'))
+            val = strcmp(val, 'on');
+        elseif (ischar(val) || isstring(val)) && any(startsWith(style, 'popup')) && ...
+                ~isempty(regexp(val, '^[+-]?\d+(\.\d+)?$', 'once'))
+            % Numeric popup choices have historically been read as numbers.
+            val = str2double(val);
         end
-        fprintf(fid, '    %s: %s\n', fields{m}, yaml_sanitize(val));
+        fprintf(fid, '    %s: %s\n', field, yaml_sanitize(val));
     end
 end 
 
@@ -168,10 +208,10 @@ if RUN_IP==1
     % (aren't supposed to?) know what the sysgen compile directory was.
     fprintf(fid, '  sysgen_ip:\n');
     fprintf(fid, '    %s: %s\n', 'name', 'sysgen_ip');
-    fprintf(fid, '    %s: %s\n', 'fullpath', [this_sys, '/sysgen_ip']);
+    fprintf(fid, '    %s: %s\n', 'fullpath', yaml_sanitize([this_sys, '/sysgen_ip']));
     fprintf(fid, '    %s: %s\n', 'tag', 'xps:ip');
-    fprintf(fid, '    %s: %s\n', 'lib_path', [compile_dir, '/sysgen']);
-    fprintf(fid, '    %s: %s\n', 'ip_name', this_sys);
+    fprintf(fid, '    %s: %s\n', 'lib_path', yaml_sanitize([compile_dir, '/sysgen']));
+    fprintf(fid, '    %s: %s\n', 'ip_name', yaml_sanitize(this_sys));
 end
 
 % Write the names of all ports
@@ -251,6 +291,82 @@ else
     end
 end
 
-fprintf('Closing output file: %s\n', output_fname);
-fclose(fid);
+[message, errnum] = ferror(fid);
+if errnum ~= 0
+    error('Could not write %s: %s', output_fname, message);
+end
+if fclose(fid) ~= 0
+    error('Could not close staged output for %s.', output_fname);
+end
+[published, message] = movefile(pending, output_fname, 'f');
+if ~published
+    error('Could not publish %s: %s', output_fname, message);
+end
+end
+
+function discard_pending_output(fid, pending)
+% A closed identifier returns an empty name. A reused one may name another file.
+if strcmp(fopen(fid), pending)
+    fclose(fid);
+end
+if exist(pending, 'file') == 2
+    delete(pending);
+end
+end
+
+function widths = exception_delay_widths(sys, blocks)
+% The HDL lookup must know the complete output width before matching pins.
+widths = zeros(size(blocks));
+exceptions = find(strcmp(get_param(blocks, 'Tag'), 'xps:exception_constr'));
+if isempty(exceptions)
+    return;
+end
+active = {'False Path Constraint', 'Multicycle Constraint'};
+exceptions = exceptions(ismember(get_param(blocks(exceptions), 'constraint_type'), active));
+if isempty(exceptions)
+    return;
+end
+
+feval(sys, [], [], [], 'compile');
+cleanup = onCleanup(@() feval(sys, [], [], [], 'term'));
+for n = reshape(exceptions, 1, [])
+    delay = find_system(blocks{n}, 'SearchDepth', 1, 'FollowLinks', 'on', ...
+        'LookUnderMasks', 'all', 'MaskType', 'Delay Block');
+    if numel(delay) ~= 1
+        error('Expected one Delay block in timing exception %s.', blocks{n});
+    end
+    types = get_param(delay{1}, 'CompiledPortDataTypes');
+    sizes = get_param(delay{1}, 'CompiledPortWidths');
+    datatype = types.Outport{1};
+    switch lower(datatype)
+        case {'boolean', 'bool', 'xbool'}
+            bits = 1;
+        case 'single'
+            bits = 32;
+        case 'double'
+            bits = 64;
+        otherwise
+            % SysGen Fix/UFix encode word length and optional binary point.
+            fixed = regexpi(datatype, '^[us]?fix_(\d+)(?:_-?\d+)?$', 'tokens', 'once');
+            floating = regexpi(datatype, '^xfloat_(\d+)_(\d+)$', 'tokens', 'once');
+            if ~isempty(fixed)
+                bits = str2double(fixed{1});
+            elseif ~isempty(floating)
+                % The significand includes the implicit leading bit. For
+                % XFloat_8_24 the 32 HDL bits are sign, 8 exponent, 23 fraction.
+                bits = str2double(floating{1}) + str2double(floating{2});
+            else
+                try
+                    numeric_type = fixdt(datatype);
+                    bits = numeric_type.WordLength;
+                catch
+                    error('Unsupported Delay output data type "%s" in timing exception %s.', datatype, blocks{n});
+                end
+            end
+    end
+    widths(n) = bits * sizes.Outport(1);
+    validateattributes(widths(n), {'numeric'}, {'scalar', 'real', 'finite', 'integer', 'positive'}, ...
+        'gen_block_file', [blocks{n}, ' Delay output width']);
+end
+end
 

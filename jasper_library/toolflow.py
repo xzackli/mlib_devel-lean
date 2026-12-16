@@ -7,8 +7,15 @@ A work in progress.
 """
 import logging
 import os
+import re
+import shutil
+import subprocess
+import sys
+from decimal import Decimal, InvalidOperation
+from functools import partial
 import casper_platform as platform
 import yellow_blocks.yellow_block as yellow_block
+from yellow_blocks.exception_constr import exception_constr, stale_exception_constraint
 import blockdesign
 import verilog
 from constraints import PortConstraint, ClockConstraint, GenClockConstraint, \
@@ -34,6 +41,61 @@ try:
     from katversion import get_version as kat_get_version
 except ImportError:
     kat_get_version = None
+
+
+def _legacy_reset(node, path, filename):
+    """Recover a uint32 from the old exporter, which wrote num2str or hex text."""
+    spelling = node.value
+    candidates = set()
+    try:
+        hexadecimal = int(spelling, 16)
+        if 0 <= hexadecimal <= 0xffffffff:
+            candidates.add(hexadecimal)
+    except ValueError:
+        pass
+    # Only plain scalars could also have come from a numeric mask value.
+    # MATLAB num2str emits decimal, never a YAML binary or octal literal.
+    if node.style is None:
+        try:
+            decimal = Decimal(spelling)
+            if decimal.is_finite() and 0 <= decimal <= 0xffffffff and decimal == int(decimal):
+                candidates.add(int(decimal))
+        except InvalidOperation:
+            pass
+    if len(candidates) != 1:
+        reason = 'Ambiguous' if candidates else 'Invalid'
+        raise ValueError('%s legacy register reset %r for %s. Regenerate %s from the model.'
+                         % (reason, spelling, path, filename))
+    return yaml.ScalarNode('tag:yaml.org,2002:int', str(candidates.pop()))
+
+
+def _restore_legacy_scalars(loader, blocks, filename):
+    loader.flatten_mapping(blocks)
+    for index, (path, block) in enumerate(blocks.value):
+        loader.flatten_mapping(block)
+        fields = {key.value: val for key, val in block.value}
+        tag = fields['tag'].value
+        if tag == 'xps:ip':
+            names = ['ip_name']
+            names.extend(name for name in ('name', 'lib_path') if name in fields)
+        elif (tag == 'xps:sw_reg' and fields['io_dir'].value == 'From Processor'
+              and 'init_val' in fields):
+            names = ['init_val']
+        else:
+            continue
+        replacements = {}
+        for name in names:
+            node = fields.get(name)
+            if not isinstance(node, yaml.ScalarNode) or (name != 'lib_path' and not node.value.strip()):
+                raise ValueError('Missing or invalid legacy %s for %s. Regenerate %s from the model.'
+                                 % (name, path.value, filename))
+            if name == 'init_val':
+                replacements[name] = _legacy_reset(node, path.value, filename)
+            else:
+                replacements[name] = yaml.ScalarNode('tag:yaml.org,2002:str', node.value)
+        # Keep the original nodes intact for aliases in other blocks.
+        items = [(key, replacements.get(key.value, val)) for key, val in block.value]
+        blocks.value[index] = (path, yaml.MappingNode(block.tag, items))
 
 
 class Toolflow(object):
@@ -68,12 +130,13 @@ class Toolflow(object):
         self.logger.info('Starting Toolflow!')
         self.logger.info('Frontend is %s' % frontend)
 
-        self.compile_dir = compile_dir.rstrip('/')
+        # Frontend processes run under MLIB_DEVEL_PATH. Anchor every stage's
+        # inputs and outputs to the build directory selected by the caller.
+        self.compile_dir = os.path.abspath(compile_dir)
         self.output_dir = self.compile_dir + '/outputs'
 
         self.logger.info('Setting compile directory: %s' % self.compile_dir)
-        os.system('mkdir -p %s' % self.compile_dir)
-        os.system('mkdir -p %s' % self.output_dir)
+        os.makedirs(self.output_dir, exist_ok=True)
 
         # compile parameters which can be set straight away
         self.start_time = time.localtime()
@@ -244,7 +307,8 @@ class Toolflow(object):
                 # Also add other sources the yellow blocks
                 # think we should have
                 for files in obj.add_build_dir_source():
-                    self.sources += glob.glob(os.path.join(self.compile_dir, files['files']))
+                    pattern = os.path.join(glob.escape(self.compile_dir), files['files'])
+                    self.sources += glob.glob(pattern)
 
     def check_templates(self):
         """
@@ -281,8 +345,30 @@ class Toolflow(object):
             self.logger.error('Peripherals file doesn\'t exist!')
             raise Exception('Peripherals file doesn\'t exist!')
         with open(self.periph_file, 'r') as fh:
-            yaml_dict = yaml.load(fh, Loader=yaml.Loader)
+            loader = yaml.SafeLoader(fh)
+            try:
+                document = loader.get_single_node()
+                loader.flatten_mapping(document)
+                fields = {key.value: val for key, val in document.value}
+                if 'format_version' not in fields:
+                    _restore_legacy_scalars(loader, fields['yellow_blocks'], self.periph_file)
+                else:
+                    version = loader.construct_object(fields['format_version'])
+                    if type(version) is not int or version != 1:
+                        raise ValueError('Unsupported peripheral format version %r in %s' % (version, self.periph_file))
+                yaml_dict = loader.construct_document(document)
+            finally:
+                loader.dispose()
         self.peripherals = yaml_dict['yellow_blocks']
+        # Early v1 exports used !!float for exponential JSON numbers. JSON
+        # preserves all bits of a 48-bit MAC or an IPv4 address in a double.
+        if yaml_dict.get('format_version') == 1:
+            for block in self.peripherals.values():
+                if block['tag'] in ('xps:ten_gbe', 'xps:forty_gbe', 'xps:onehundred_gbe'):
+                    for field in ('fab_mac', 'fab_ip', 'fab_gate'):
+                        value = block.get(field)
+                        if isinstance(value, float) and value.is_integer():
+                            block[field] = int(value)
         self.user_modules = yaml_dict['user_modules']
 
     def _extract_plat_info(self):
@@ -566,16 +652,10 @@ class Toolflow(object):
             fh.write(s)
         # generate the binary and xilinx-style .mem versions of this table,
         # using Python script [TODO convert to a callable function?].
-        ret = os.system('python -E %s/jasper_library/cit2csl.py -b %s > %s.bin' % (os.getenv('MLIB_DEVEL_PATH'), newfile, newfile))
-        if ret != 0:
-            errmsg = 'Failed to generate binary file {}.bin, error code {}.'.format(newfile,ret)
-            self.logger.error(errmsg)
-            raise Exception(errmsg)
-        ret = os.system('python -E %s/jasper_library/cit2csl.py %s > %s.mem' % (os.getenv('MLIB_DEVEL_PATH'), newfile, newfile))
-        if ret != 0:
-            errmsg = 'Failed to generate xilinx-style file {}.mem, error code {}.'.format(newfile,ret)
-            self.logger.error(errmsg)
-            raise Exception(errmsg)
+        converter = os.path.join(os.environ['MLIB_DEVEL_PATH'], 'jasper_library', 'cit2csl.py')
+        for extension, flags in (('.bin', ['-b']), ('.mem', [])):
+            with open(newfile + extension, 'wb') as output:
+                subprocess.run([sys.executable, '-E', converter, *flags, newfile], stdout=output, check=True)
 
     def regenerate_top(self):
         """
@@ -616,9 +696,20 @@ class Toolflow(object):
         self.logger.info('Extracting constraints from peripherals')
         self.check_attr_exists('periph_objs', 'gen_periph_objs()')
         self.constraints = []
+        delay_paths = {}
         for obj in self.periph_objs:
             self.logger.info('Getting constraints for block %s' % obj.name)
-            constraints = obj.gen_constraints()
+            if isinstance(obj, exception_constr):
+                constraints = obj.gen_constraints(self.user_modules)
+            else:
+                constraints = obj.gen_constraints()
+            if constraints and isinstance(obj, exception_constr):
+                delay = obj.delay_name.lower()
+                path = obj.blk['fullpath']
+                if delay in delay_paths:
+                    raise ValueError('Timing exceptions %s and %s generate the same Delay name %s'
+                                     % (delay_paths[delay], path, delay))
+                delay_paths[delay] = path
             if constraints is None:
                 # If there are no constraints, move on
                 continue
@@ -751,8 +842,13 @@ class Toolflow(object):
                     multicycledelay=const.multicycledelay
                 )]
             elif isinstance(const, RawConstraint):
-                raw_constraints += [castro.RawConstraint(
-                    const.raw)]
+                raw_constraint = castro.RawConstraint(const.raw)
+                if getattr(const, 'unmanaged', False):
+                    raw_constraint.unmanaged = True
+                    raw_constraint.user_module = getattr(const, 'user_module', None)
+                    if hasattr(const, 'resolver_version'):
+                        raw_constraint.resolver_version = const.resolver_version
+                raw_constraints.append(raw_constraint)
 
         c.synthesis = castro.Synthesis()
         c.synthesis.pin_constraints = pin_constraints
@@ -1002,6 +1098,7 @@ class ToolflowBackend(object):
         self.logger = logging.getLogger('jasper.toolflow.backend')
         self.compile_dir = compile_dir
         self.output_dir = compile_dir + '/outputs'
+        self.required_flash_formats = {'bin'}
         self.plat = plat
         self.castro = None
 
@@ -1176,22 +1273,14 @@ class ToolflowBackend(object):
             fh.write("?meta\t" + line)
             fh.write('?quit\n')
 
-        # copy binary file from binary file location and rename to system.bin
-        mkfpg_cmd1 = 'cp %s %s/system.bin' % (filename_bin, self.compile_dir)
-        os.system(mkfpg_cmd1)
-        # compress binary file in new location
-        mkfpg_cmd2 = 'gzip -c %s/system.bin > %s/system.bin.gz' % (
-            self.compile_dir, self.compile_dir)
-        os.system(mkfpg_cmd2)
-        # append the compressed binary file to the extended_info.kcpfpg file
-        mkfpg_cmd3 = 'cat %s/system.bin.gz >> %s/extended_info.kcpfpg' % (
-            self.compile_dir, self.compile_dir)
-        os.system(mkfpg_cmd3)
-        # copy extended_info.kcpfpg and rename to time stamped file and
-        # place in output directory with the bof file
-        mkfpg_cmd4 = 'cp %s/extended_info.kcpfpg %s/%s' % (
-            self.compile_dir, self.output_dir, filename_fpg)
-        os.system(mkfpg_cmd4)
+        system_bin = os.path.join(self.compile_dir, 'system.bin')
+        if not os.path.exists(system_bin) or not os.path.samefile(filename_bin, system_bin):
+            shutil.copyfile(filename_bin, system_bin)
+        with open(system_bin + '.gz', 'wb') as compressed:
+            subprocess.run(['gzip', '-c', system_bin], stdout=compressed, check=True)
+        with open(system_bin + '.gz', 'rb') as compressed, open(extended_info, 'ab') as fpg:
+            shutil.copyfileobj(compressed, fpg)
+        shutil.copyfile(extended_info, os.path.join(self.output_dir, filename_fpg))
 
     @staticmethod
     def calculate_checksum_using_bitstream(bitstream, packet_size=8192):
@@ -1242,6 +1331,18 @@ class SimulinkFrontend(ToolflowFrontend):
         self.modelpath = target
         self.modelname = target.split('/')[-1][:-4]  # strip off extension
 
+    @staticmethod
+    def _matlab_path(path):
+        return "'" + os.path.abspath(path).replace("'", "''") + "'"
+
+    def _run_sysgen(self, statements):
+        # With -r, MATLAB needs an explicit exit status on error.
+        ml_cmd = f"try; {statements}; catch err; disp(getReport(err)); exit(1); end; exit(0);"
+        sysgen = os.path.join(os.environ['XILINX_PATH'], 'bin', 'sysgen')
+        self.logger.info('Running SysGen: %s', ml_cmd)
+        subprocess.run([sysgen, '-nodesktop', '-nosplash', '-r', ml_cmd],
+                       cwd=os.environ['MLIB_DEVEL_PATH'], check=True)
+
     def gen_periph_file(self, fname='jasper.per'):
         """
         generate the peripheral file. 
@@ -1254,34 +1355,14 @@ class SimulinkFrontend(ToolflowFrontend):
         :type fname: str
         """
         self.logger.info('Generating yellow block description file: %s' % fname)
-        # change directory to the matlab script directory
-        term_cmd = os.getenv('MLIB_DEVEL_PATH')
-        os.chdir(term_cmd)
-        # The command to start matlab with appropriate libraries
-        matlab_start_cmd = os.path.join(os.getenv('XILINX_PATH'), 'bin', 'sysgen')
-        #matlab_start_cmd = os.getenv('SYSGEN_SCRIPT')
-        # The matlab script responsible for generating the peripheral file
-        # each script represents a matlab function
-        script1 = 'open_system'
-        script2 = 'set_param'
-        script3 = 'gen_block_file'
-        script4 = 'gen_xps_add_design_info'
-
-        # The matlab syntax to call this script with appropriate args
-        # This scripts runs open_system(), set_param(), gen_block_file() and
-        # gen_xps_add_design_info().
-        # if open_system() and set_param() are not run then the peripheral
-        # names will be incorrectly generated and the design will not compile.
-        # Everything is run on a single matlab terminal line
-        ml_cmd = "%s('%s');sys=gcs;%s(sys,'SimulationCommand','update');" \
-                 "%s('%s','%s');mssge.xps_path='%s';" \
-                 "%s(sys,mssge,'/');exit" % (script1, self.modelpath, script2,
-                                             script3, self.compile_dir, fname,
-                                             self.compile_dir, script4)
-        # Complete command to run on terminal
-        term_cmd = matlab_start_cmd + ' -nodesktop -nosplash -r "%s"' % ml_cmd
-        self.logger.info('Running terminal command: %s' % term_cmd)
-        os.system(term_cmd)
+        model, build, output = map(self._matlab_path, (self.modelpath, self.compile_dir, fname))
+        # Update the diagram before exporting so the generated block names
+        # are current.
+        self._run_sysgen(
+            f"open_system({model}); sys=gcs; set_param(sys,'SimulationCommand','update'); "
+            f"gen_block_file({build},{output}); mssge.xps_path={build}; "
+            "gen_xps_add_design_info(sys,mssge,'/')"
+        )
 
     def write_git_info_file(self, fname='git_info.tab'):
         """
@@ -1289,7 +1370,7 @@ class SimulinkFrontend(ToolflowFrontend):
         :param fname:
         :return:
         """
-        fpath = '%s/%s' % (self.compile_dir, fname)
+        fpath = os.path.join(self.compile_dir, fname)
         fptr = open(fpath, 'w')
         if kat_get_version is None:
             fptr.close()
@@ -1309,19 +1390,8 @@ class SimulinkFrontend(ToolflowFrontend):
         :type update: bool
         """
         self.logger.info('Compiling user IP to module: %s' % self.modelname)
-        # change directory to the matlab script directory
-        term_cmd = os.getenv('MLIB_DEVEL_PATH')
-        os.chdir(term_cmd)
-        # The command to start matlab with appropriate libraries
-        # matlab_start_cmd = os.getenv('MLIB_DEVEL_PATH') + '/startsg'
-        #matlab_start_cmd = os.getenv('SYSGEN_SCRIPT')
-        matlab_start_cmd = os.path.join(os.getenv('XILINX_PATH'), 'bin', 'sysgen')
-        # The matlab syntax to start a compile with appropriate args
-        ml_cmd = "start_sysgen_compile('%s','%s',%d);exit" % (
-            self.modelpath, self.compile_dir, int(update))
-        term_cmd = matlab_start_cmd + ' -nodesktop -nosplash -r "%s"' % ml_cmd
-        self.logger.info('Running terminal command: %s' % term_cmd)
-        os.system(term_cmd)
+        model, build = map(self._matlab_path, (self.modelpath, self.compile_dir))
+        self._run_sysgen(f"start_sysgen_compile({model},{build},{int(update)})")
 
 
 class VitisBackend(ToolflowBackend):
@@ -1389,9 +1459,9 @@ class VitisBackend(ToolflowBackend):
         self.logger.info('Building xsct script')
         xsct_cmds.append('puts "starting jasper device tree generation"')
         # add directory to create dt build directory
-        xsct_cmds.append('set jdts_dir {:s}'.format(os.path.join(self.jdtspath, 'xil')))
+        xsct_cmds.append('set jdts_dir %s' % helpers.tcl_word(os.path.join(self.jdtspath, 'xil')))
         xsct_cmds.append('file mkdir $jdts_dir')
-        xsct_cmds.append('hsi::open_hw_design {:s}'.format(self.xsa_loc))
+        xsct_cmds.append('hsi::open_hw_design %s' % helpers.tcl_word(self.xsa_loc))
         #tclpath = os.path.join(os.getenv('MLIB_DEVEL_PATH'), os.path.join('jasper_library', 'hsi_plnx'))
         #xsct_cmds.append('set tclpath "{:s}"'format(tclpath))
 
@@ -1400,7 +1470,7 @@ class VitisBackend(ToolflowBackend):
         # even need to generate the xilinx products
         xsct_cmds.append('')
         xsct_cmds.append('# generate xilinx device tree products from xsa/block design')
-        xsct_cmds.append('hsi::set_repo_path {:s}'.format(self.xlnx_dt_path))
+        xsct_cmds.append('hsi::set_repo_path %s' % helpers.tcl_word(self.xlnx_dt_path))
         xsct_cmds.append('set processor [hsi::get_cells * -filter {IP_TYPE==PROCESSOR}]')
         xsct_cmds.append('set processor [lindex $processor 0]')
         xsct_cmds.append('hsi::create_sw_design device-tree -os device_tree -proc $processor')
@@ -1425,9 +1495,7 @@ class VitisBackend(ToolflowBackend):
         # for newer versions of the tools `XILINX_PATH` is an env var that Xilinx uses for their Vitis tool
         # and our library env var clobbers it causing xsct to fail when starting
         del os.environ['XILINX_PATH']
-        rv = os.system('xsct {:s}'.format(xsct_tcl))
-        if rv:
-            raise Exception('xsct (Vitis) failed!')
+        subprocess.run(['xsct', xsct_tcl], check=True)
 
         """
         With software products generated from everything in our hardware platform we can Now make another pass
@@ -1485,9 +1553,8 @@ class VitisBackend(ToolflowBackend):
     def mkdtbo(self, dtsi_file, dtbo_file):
         """
         """
-        rv = os.system('dtc -I dts {:s} -O dtb -b 0 -@ -o {:s}'.format(dtsi_file, dtbo_file))
-        if rv:
-            raise Exception('dtc failed!')
+        subprocess.run(['dtc', '-I', 'dts', dtsi_file, '-O', 'dtb', '-b', '0', '-@', '-o', dtbo_file],
+                       check=True)
 
 
 class VivadoBackend(ToolflowBackend):
@@ -1545,7 +1612,6 @@ class VivadoBackend(ToolflowBackend):
         self.bd = None
 
         self.name = 'vivado'
-        self.npm_sources = []
         ToolflowBackend.__init__(self, plat=plat, compile_dir=compile_dir)
         self.tcl_cmds = {
             'init'        : '',
@@ -1578,7 +1644,7 @@ class VivadoBackend(ToolflowBackend):
         else:
             prefix = '%s/%s' % (self.compile_dir, self.project_name)
 
-        self.add_tcl_cmd('set impl_dir "%s"'%prefix, stage='init')
+        self.add_tcl_cmd('set impl_dir %s' % self._tcl_word(prefix), stage='init')
 
         if self.template_project is None:
             self.bin_loc = '%s/top.bin' % (prefix)
@@ -1596,12 +1662,12 @@ class VivadoBackend(ToolflowBackend):
             self.prm_loc = '%s/user_top_inst_user_top-toolflow_partial.prm' % (prefix)
             self.xsa_loc = '%s/user_top_inst_user_top-toolflow_partial.xsa' % (prefix)
 
-        self.add_tcl_cmd('set bin_file "%s"'%self.bin_loc, stage='init')
-        self.add_tcl_cmd('set bit_file "%s"'%self.bit_loc, stage='init')
-        self.add_tcl_cmd('set hex_file "%s"'%self.hex_loc, stage='init')
-        self.add_tcl_cmd('set mcs_file "%s"'%self.mcs_loc, stage='init')
-        self.add_tcl_cmd('set prm_file "%s"'%self.prm_loc, stage='init')
-        self.add_tcl_cmd('set xsa_file "%s"'%self.xsa_loc, stage='init')
+        self.add_tcl_cmd('set bin_file %s' % self._tcl_word(self.bin_loc), stage='init')
+        self.add_tcl_cmd('set bit_file %s' % self._tcl_word(self.bit_loc), stage='init')
+        self.add_tcl_cmd('set hex_file %s' % self._tcl_word(self.hex_loc), stage='init')
+        self.add_tcl_cmd('set mcs_file %s' % self._tcl_word(self.mcs_loc), stage='init')
+        self.add_tcl_cmd('set prm_file %s' % self._tcl_word(self.prm_loc), stage='init')
+        self.add_tcl_cmd('set xsa_file %s' % self._tcl_word(self.xsa_loc), stage='init')
 
         # block design setup. TODO: consider moving around
         self.bd_name = '%s_bd' % self.plat.conf['name']
@@ -1656,7 +1722,7 @@ proc puts_red {s} {
         # Create Vivado Project in project mode only
         if plat.project_mode:
             # Create a project or use a template if provided
-            self.add_tcl_cmd('cd %s' % self.compile_dir, stage='init')
+            self.add_tcl_cmd('cd %s' % self._tcl_word(self.compile_dir), stage='init')
             if self.template_project is None:
                 self.add_tcl_cmd('create_project -f %s %s -part %s' % (
                     self.project_name, self.project_name,
@@ -1664,10 +1730,10 @@ proc puts_red {s} {
                 self.add_tcl_cmd('create_bd_design $jbd_name', stage='init')
                 self.add_tcl_cmd('current_bd_design $jbd_name', stage='init')
             else:
-                self.add_tcl_cmd('exec cp %s .' % (self.template_project), stage='init')
+                self.add_tcl_cmd('exec cp %s .' % self._tcl_word(self.template_project), stage='init')
                 template_basename = os.path.basename(self.template_project)
                 if template_basename.endswith('.zip'):
-                    self.add_tcl_cmd('exec unzip %s' % template_basename, stage='init')
+                    self.add_tcl_cmd('exec unzip %s' % self._tcl_word(template_basename), stage='init')
                     self.add_tcl_cmd('cd myproj', stage='init')
                     self.add_tcl_cmd('open_project myproj', stage='init')
             if hasattr(plat, 'board'):
@@ -1677,18 +1743,20 @@ proc puts_red {s} {
             if self.template_project is not None:
                 self.logger.error("Can't build from a template project in non-project mode!")
                 raise RuntimeError
-            self.add_tcl_cmd('file mkdir %s/%s' % (self.compile_dir,
-                                                   self.project_name))
-            self.add_tcl_cmd('set_part %s' % plat.fpga)
+            self.add_tcl_cmd('file mkdir $impl_dir', stage='init')
+            self.add_tcl_cmd('set_part %s' % plat.fpga, stage='init')
         # Set the project to default to vhdl    
         self.add_tcl_cmd('set_property target_language VHDL [current_project]', stage='init')
+
+    _tcl_word = staticmethod(helpers.tcl_word)
 
     def add_library(self, path):
         """
         Add a library at <path>
         """
         self.add_tcl_cmd('set repos [get_property ip_repo_paths [current_project]]')
-        self.add_tcl_cmd('set_property ip_repo_paths "$repos %s" [current_project]' % path)
+        self.add_tcl_cmd('lappend repos %s' % self._tcl_word(path))
+        self.add_tcl_cmd('set_property ip_repo_paths $repos [current_project]')
         self.add_tcl_cmd('update_ip_catalog')
 
     def add_ip(self, ip):
@@ -1698,6 +1766,14 @@ proc puts_red {s} {
         self.add_tcl_cmd('create_ip -name %s -vendor %s -library %s -version %s -module_name %s' % (ip['name'], ip['vendor'], ip['library'], ip['version'], ip['module_name']))
         if self.template_project is not None:
             self.add_tcl_cmd('move_files -of_objects [get_reconfig_modules user_top-toolflow] [get_files %s.xci]' % ip['module_name'])
+        elif (not self.plat.project_mode and ip['library'] == 'SysGen' and self.castro is not None
+              and any(getattr(c, 'user_module', None) == ip['module_name']
+                      for c in self.castro.synthesis.raw_constraints)):
+            # Synthesize the SysGen HDL with the top in memory so its internal
+            # endpoints are available to the post-synthesis constraints.
+            xci = '[get_files [list %s]]' % self._tcl_word(ip['module_name'] + '.xci')
+            self.add_tcl_cmd('set_property GENERATE_SYNTH_CHECKPOINT false %s' % xci)
+            self.add_tcl_cmd('generate_target synthesis %s' % xci)
 
     def add_source(self, source, plat):
         """
@@ -1708,61 +1784,40 @@ proc puts_red {s} {
         compile directory.
         """
         self.logger.debug('Adding source file: %s' % source)
-        # Project Mode is enabled
         if plat.project_mode:
-            #TODO: This assumes that using a template => PR.
+            files = '[list %s]' % self._tcl_word(source)
+            # A template project imports the file into the user partition.
             if self.template_project is not None:
-                self.add_tcl_cmd('import_files -force -of_objects [get_reconfig_modules user_top-toolflow] %s' % source)
+                self.add_tcl_cmd('import_files -force -of_objects [get_reconfig_modules user_top-toolflow] %s' % files)
             else:
-                self.add_tcl_cmd('import_files -force %s' % source)
-        # Non-Project Mode is enabled
-        else:
-            if os.path.basename(source) == 'top.v':
-                # Convert from string to Lists and extract filenames from
-                # the directory source
-                self.npm_sources = os.path.basename(source).split()
-            # extract file names from the directories listed in the source
-            else:
-                self.npm_sources = os.listdir(source)
-                self.logger.debug('source %s' % source)
-                self.logger.debug('npm_sources %s' % self.npm_sources)
-            for item in self.npm_sources:
-                ext = item.split('.')[-1]
-                current_source = item
-                self.logger.debug('extension: %s' % ext)
-                self.logger.debug('current_source: %s' % current_source)
-                # VHDL File
-                if ext == self.src_file_vhdl_ext:
-                    self.add_tcl_cmd('read_vhdl %s/%s' % (
-                        source, current_source))
-                # Verilog File
-                elif ext == self.src_file_verilog_ext:
-                    # Only read from source when reading the top.v file
-                    if os.path.basename(source) == 'top.v':
-                        self.add_tcl_cmd('read_verilog %s' % source)
-                    else:
-                        self.add_tcl_cmd('read_verilog %s/%s' % (
-                            source, current_source))
-                # System Verilog File
-                elif ext == self.src_file_sys_verilog_ext:
-                    self.add_tcl_cmd('read_verilog -sv %s/%s' % (source,current_source))
-                # IP File
-                elif ext == self.src_file_ip_ext:
-                    self.add_tcl_cmd('read_ip %s/%s' % (source,current_source))
-                # Block Diagram File
-                elif ext == self.src_file_block_diagram_ext:
-                    self.add_tcl_cmd('read_bd %s/%s' % (source,current_source))
-                # ELF Microblaze File
-                elif ext == self.src_file_elf_ext:
-                    self.add_tcl_cmd('add_files %s/%s' % (source,current_source))
-                # Coefficient BRAM File
-                elif ext == self.src_file_coe_ext:
-                    self.add_tcl_cmd('add_files %s/%s' % (source,current_source))
-                # Design checkpoint files
-                elif ext == self.src_file_design_checkpoint_ext:
-                    self.add_tcl_cmd('add_files %s' % current_source)
-                else:
-                    self.logger.warning('unknown extension, ignoring source file %s' % current_source)
+                self.add_tcl_cmd('import_files -force %s' % files)
+            return
+
+        # In nonproject mode top.v and other individual files are read directly.
+        sources = [source]
+        if os.path.isdir(source):
+            sources = [os.path.join(source, item) for item in os.listdir(source)]
+
+        readers = {
+            self.src_file_vhdl_ext: 'read_vhdl',
+            self.src_file_verilog_ext: 'read_verilog',
+            self.src_file_sys_verilog_ext: 'read_verilog -sv',
+            self.src_file_ip_ext: 'read_ip',
+            self.src_file_block_diagram_ext: 'read_bd',
+            self.src_file_elf_ext: 'add_files',
+            self.src_file_coe_ext: 'add_files',
+            self.src_file_design_checkpoint_ext: 'add_files',
+        }
+        for filename in sources:
+            extension = os.path.splitext(filename)[1][1:].lower()
+            reader = readers.get(extension)
+            if reader is None:
+                self.logger.warning('unknown extension, ignoring source file %s', filename)
+                continue
+            path = helpers.tcl_word(filename)
+            if reader != 'read_bd':
+                path = '[list %s]' % path
+            self.add_tcl_cmd('%s %s' % (reader, path))
 
     def add_const_file(self, constfile):
         """
@@ -1776,17 +1831,18 @@ proc puts_red {s} {
         """
         if constfile.split('.')[-1] == self.const_file_ext:
             self.logger.debug('Adding constraint file: %s' % constfile)
+            files = '[list %s]' % self._tcl_word(constfile)
             # Project Mode is enabled
             if self.plat.project_mode:
                 if self.template_project is not None:
                     self.add_tcl_cmd('import_files -force  -of_objects [get_reconfig_modules user_top-toolflow] %s' %
-                                 constfile)
+                                 files)
                 else:
                     self.add_tcl_cmd('import_files -force -fileset constrs_1 %s' %
-                                 constfile)
+                                 files)
             # Non-Project Mode is enabled
             else:
-                self.add_tcl_cmd('read_xdc %s' % constfile)
+                self.add_tcl_cmd('read_xdc %s' % files)
         else:
             self.logger.debug('Ignore constraint file: %s, with wrong file '
                               'extension' % constfile)
@@ -1828,7 +1884,8 @@ proc puts_red {s} {
         # Don't go deeper than [glob-like] .../ip/*/*.xci
         # Vivado will match the above glob as .../ip/*/*/.../*/*.xci
         # These files may not be manually generated, since they should be generated by the parents
-        ip_regexp = os.path.join(self.compile_dir, "myproj/myproj.srcs/user_top-toolflow/ip/[^/]+/[^/]+\.xci")
+        ip_dir = os.path.join(self.compile_dir, 'myproj/myproj.srcs/user_top-toolflow/ip')
+        ip_regexp = re.escape(ip_dir) + r'/[^/]+/[^/]+\.xci'
 
         # add the upgrade_ip command to the tcl file if the yaml file requests it
         # Default to upgrading the IP
@@ -1844,7 +1901,7 @@ proc puts_red {s} {
 
         # The synthesis run seems to want to lock all IP, but doesn't bother generating it first.
         # Manually do so...
-        tcl("generate_target all [get_files -regexp {%s}]" % ip_regexp, stage='pre_synth')
+        tcl('generate_target all [get_files -regexp [list %s]]' % self._tcl_word(ip_regexp), stage='pre_synth')
 
         # Pre-Synthesis Commands
         if synth_strat is not None:
@@ -2024,12 +2081,11 @@ proc puts_red {s} {
             # design implementation work be contained within `gen_tcl_cmds`
             self.add_tcl_cmd('save_bd_design', stage='pre_synth')
             self.add_tcl_cmd('validate_bd_design', stage='pre_synth')
-            self.add_tcl_cmd('generate_target all [get_files [get_property directory '
-                '[current_project]]/myproj.srcs/sources_1/bd/%s/%s.bd]' % (self.bd_name, self.bd_name), stage='pre_synth')
-            self.add_tcl_cmd('make_wrapper -files [get_files [get_property directory '
-                '[current_project]]/myproj.srcs/sources_1/bd/%s/%s.bd] -top' % (self.bd_name, self.bd_name), stage='pre_synth')
-            self.add_tcl_cmd('add_files -norecurse [get_property directory '
-                '[current_project]]/myproj.srcs/sources_1/bd/%s/hdl/%s_wrapper.vhd' % (self.bd_name, self.bd_name), stage='pre_synth')
+            bd_dir = '[get_property directory [current_project]]/myproj.srcs/sources_1/bd/%s' % self.bd_name
+            bd_file = '[get_files [list %s/%s.bd]]' % (bd_dir, self.bd_name)
+            self.add_tcl_cmd('generate_target all %s' % bd_file, stage='pre_synth')
+            self.add_tcl_cmd('make_wrapper -files %s -top' % bd_file, stage='pre_synth')
+            self.add_tcl_cmd('add_files -norecurse [list %s/hdl/%s_wrapper.vhd]' % (bd_dir, self.bd_name), stage='pre_synth')
             self.add_tcl_cmd('update_compile_order -fileset sources_1', stage='pre_synth')
 
             # Determine if the design meets timing or not
@@ -2041,16 +2097,15 @@ proc puts_red {s} {
         # Options can be added to the *_design commands to change strategies
         # or meet timing
         else:
-            proj_path = '%s/%s' % (self.compile_dir, self.project_name)
-            tcl('synth_design -top top -part %s' % plat.fpga)
-            tcl('write_checkpoint -force %s/post_synth.dcp' % proj_path)
-            tcl('report_timing_summary -file %s/post_synth_timing_summary.'
-                'rpt' % proj_path)
-            tcl('report_utilization -file %s/post_synth_timing_summary.'
-                'rpt' % proj_path)
+            tcl('synth_design -top top -part %s' % plat.fpga, stage='synth')
+            # Post-synthesis constraints run before the first checkpoint and opt_design.
+            tcl = partial(tcl, stage='impl')
+            tcl('write_checkpoint -force $impl_dir/post_synth.dcp')
+            tcl('report_timing_summary -file $impl_dir/post_synth_timing_summary.rpt')
+            tcl('report_utilization -file $impl_dir/post_synth_timing_summary.rpt')
             tcl('opt_design')
             tcl('place_design')
-            tcl('report_clock_utilization -file %s/clock_util.rpt' % proj_path)
+            tcl('report_clock_utilization -file $impl_dir/clock_util.rpt')
             # Run power_opt_design and phys_opt_design if setup timing
             # violations occur
             tcl('if { [get_property SLACK [get_timing_paths -max_paths 1 '
@@ -2069,20 +2124,17 @@ proc puts_red {s} {
             tcl('power_opt_design')
             tcl('phys_opt_design')
             tcl('}')
-            tcl('write_checkpoint -force %s/post_place.dcp' % proj_path)
-            tcl('report_utilization -file %s/post_place_util.rpt' % proj_path)
-            tcl('report_timing_summary -file %s/post_place_timing_summary.'
-                'rpt' % proj_path)
+            tcl('write_checkpoint -force $impl_dir/post_place.dcp')
+            tcl('report_utilization -file $impl_dir/post_place_util.rpt')
+            tcl('report_timing_summary -file $impl_dir/post_place_timing_summary.rpt')
             tcl('route_design')
-            tcl('write_checkpoint -force %s/post_route.dcp' % proj_path)
-            tcl('report_route_status -file %s/post_route_status.'
-                'rpt' % proj_path)
-            tcl('report_timing_summary -file %s/post_route_timing_summary.'
-                'rpt' % proj_path)
-            tcl('report_power -file %s/post_route_power.rpt' % proj_path)
-            tcl('report_drc -file %s/post_imp_drc.rpt' % proj_path)
+            tcl('write_checkpoint -force $impl_dir/post_route.dcp')
+            tcl('report_route_status -file $impl_dir/post_route_status.rpt')
+            tcl('report_timing_summary -file $impl_dir/post_route_timing_summary.rpt')
+            tcl('report_power -file $impl_dir/post_route_power.rpt')
+            tcl('report_drc -file $impl_dir/post_imp_drc.rpt')
             tcl('set_property SEVERITY {Warning} [get_drc_checks UCIO-1]')
-            tcl('write_bitstream -force -bin_file %s/top.bit' % proj_path)
+            tcl('write_bitstream -force -bin_file $bit_file')
 
 
             # Determine if the design meets timing or not
@@ -2125,11 +2177,9 @@ proc puts_red {s} {
         tcl_file = self.compile_dir+'/gogogo.tcl'
         helpers.write_file(tcl_file, self.eval_tcl())
 
-        rv = os.system('vivado -jou {cdir}/vivado.jou -log {cdir}/vivado.log '
-                       '-mode batch -source '
-                       '{cfile}'.format(cdir=self.compile_dir, cfile=tcl_file))
-        if rv:
-            raise Exception('Vivado failed!')
+        subprocess.run(['vivado', '-jou', os.path.join(self.compile_dir, 'vivado.jou'),
+                        '-log', os.path.join(self.compile_dir, 'vivado.log'),
+                        '-mode', 'batch', '-source', tcl_file], check=True)
 
     def get_tcl_const(self, const):
         """
@@ -2219,6 +2269,8 @@ proc puts_red {s} {
             user_const += self.format_multi_cycle_const(const)
 
         if isinstance(const, castro.RawConstraint):
+            if stale_exception_constraint(const):
+                raise ValueError('Regenerate castro.yml with --middleware to update the timing exception.')
             self.logger.debug('New Raw constraint found')
             user_const += const.raw
 
@@ -2334,6 +2386,8 @@ proc puts_red {s} {
                          ' from peripherals')
         for obj in self.periph_objs:
             c = obj.gen_tcl_cmds()
+            if c.get('promgen'):
+                self.required_flash_formats.update(obj.promgen_outputs)
             for key, val in c.items():
                 if val is not None:
                     for v in val:
@@ -2375,13 +2429,36 @@ proc puts_red {s} {
         """
         constfile = '%s/user_const.xdc' % self.compile_dir
         user_const = ''
+        unmanaged = []
         for constraint in constraints:
             self.logger.info('parsing constraint %s' % constraint)
-            user_const += self.get_tcl_const(constraint)
+            if getattr(constraint, 'unmanaged', False):
+                unmanaged.append(self.get_tcl_const(constraint))
+            else:
+                user_const += self.get_tcl_const(constraint)
         self.logger.info("Constraints: %s" % user_const)
         helpers.write_file(constfile, user_const)
         self.logger.info('Finished writing constraints file: %s' % constfile)
         self.add_const_file(constfile)
+        if unmanaged:
+            filename = os.path.join(self.compile_dir, 'user_exceptions.tcl')
+            if self.template_project is not None:
+                unmanaged.insert(0, 'if {[string trim [current_instance .] /] eq ""} {'
+                                 'error {Timing exceptions require the user_top partition scope}}\n')
+            helpers.write_file(filename, ''.join(unmanaged))
+            files = '[list %s]' % self._tcl_word(filename)
+            if not self.plat.project_mode:
+                self.add_tcl_cmd('read_xdc -unmanaged %s' % files, stage='post_synth')
+            else:
+                if self.template_project is not None:
+                    destination = '-of_objects [get_reconfig_modules user_top-toolflow]'
+                    properties = '{USED_IN_SYNTHESIS false SCOPED_TO_REF user_top}'
+                else:
+                    destination = '-fileset constrs_1'
+                    properties = '{USED_IN_SYNTHESIS false}'
+                # The top-level synthesis run sees the SysGen IP as a black box.
+                self.add_tcl_cmd('set_property -dict %s [import_files -force %s %s]'
+                                 % (properties, destination, files))
 
 class ISEBackend(VivadoBackend):
     """

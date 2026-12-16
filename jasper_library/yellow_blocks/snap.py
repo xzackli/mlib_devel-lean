@@ -52,6 +52,8 @@ class snap(YellowBlock):
             cons += [RawConstraint('set_property BITSTREAM.CONFIG.CONFIGFALLBACK ENABLE [current_design]'),]
         return cons
 
+    promgen_outputs = ('mcs', 'prm')
+
     def gen_tcl_cmds(self):
         tcl_cmds = {}
         # After generating bitstream write PROM file

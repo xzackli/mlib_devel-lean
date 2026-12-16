@@ -9,6 +9,7 @@ class au280(YellowBlock):
         self.add_source('utils/cdc_synchroniser.vhd')
         self.add_source('au280')
         self.provides = [
+            "axil_clk",
             "sys_clk",
             "sys_clk90",
             "sys_clk180",

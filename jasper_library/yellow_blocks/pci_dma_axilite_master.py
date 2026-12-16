@@ -21,6 +21,10 @@ pcie:
 class pci_dma_axilite_master(YellowBlock):
     def initialize(self):
         if not hasattr(self, 'use_pr'): self.use_pr = False
+        self.enable_wishbone = getattr(self, 'enable_wishbone', False)
+        self.provides.append('axil_clk')
+        if self.enable_wishbone:
+            self.provides.append('wb_clk')
         if self.use_pr:
             if not hasattr(self, 'template_project') or self.template_project == None:
                 self.template_project = os.path.join(os.getenv('MLIB_DEVEL_PATH'), 'jasper_library', 'template_projects', 'pcie', 'top_%s.xpr.zip' % self.platform.name)
@@ -179,7 +183,7 @@ class pci_dma_axilite_master(YellowBlock):
             tcl_cmds['pre_synth'] += ['set_property used_in_synthesis false [get_files -of_objects [get_reconfig_modules user_top-toolflow] user_const.xdc]']
             tcl_cmds['promgen'] += ['set_property CONFIG_MODE S_SELECTMAP32 [current_design]'] 
             #tcl_cmds['promgen'] += ['write_bitstream -force -cell user_top'] 
-            tcl_cmds['promgen'] += ['write_cfgmem -force -format BIN -interface SMAPx32 -loadbit "up 0x00000000 $bit_file" $bin_file']
+            tcl_cmds['promgen'] += ['write_cfgmem -force -format BIN -interface SMAPx32 -loadbit [list up 0x00000000 $bit_file] $bin_file']
         return tcl_cmds
 
     def finalize_top(self, top):

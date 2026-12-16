@@ -9,7 +9,7 @@ class i2c_interface(YellowBlock):
         bit more user friendly.
         '''
         self.platform_support = 'all'
-        self.requirements = ['wb_clk']
+        self.requires.append('wb_clk')
         self.add_source('i2c/*.v')
 
         # Create a name for the external pins, which depends on the type of yellow block,

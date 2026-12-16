@@ -4,6 +4,8 @@ from os import environ as env
 
 
 class microblaze(YellowBlock):
+    input_clock = 'sys_clk'
+
     @staticmethod
     def factory(blk, plat, hdl_root=None):
         if plat.fpga.startswith('xcku'):
@@ -16,6 +18,8 @@ class microblaze(YellowBlock):
             return microblaze_k7(blk, plat, hdl_root)
 
     def initialize(self):
+        self.requires.append(self.input_clock)
+        self.provides.append('wb_clk')
         self.include_spi_ports = False
         if self.platform.name in ['snap2']:
             if self.platform.version == 1:
@@ -100,7 +104,7 @@ class microblaze_k7(microblaze):
             #self._connect_to_tristate_buf(top, inst, 'spi_rtl_sck')
             self._connect_to_tristate_buf(top, inst, 'spi_rtl_ss')
 
-        top.assign_signal('wb_clk_i', 'sys_clk')
+        top.assign_signal('wb_clk_i', self.input_clock)
         top.assign_signal('wb_rst_i', 'sys_rst')
 
         top.add_signal('mb_intr_v', width=4)
@@ -177,7 +181,7 @@ class microblaze_ku7(microblaze):
 #        #self._connect_to_tristate_buf(top, inst, 'spi_rtl_sck')
 #        self._connect_to_tristate_buf(top, inst, 'spi_rtl_ss')
 
-        top.assign_signal('wb_clk_i', 'sys_clk')
+        top.assign_signal('wb_clk_i', self.input_clock)
         top.assign_signal('wb_rst_i', 'sys_rst')
 
         top.add_signal('mb_intr_v', width=4)
@@ -210,6 +214,7 @@ class microblaze_ku7(microblaze):
         return tcl_cmds
      
 class microblaze_vu_plus(microblaze):
+    input_clock = 'mb_clk'
 
     def _connect_to_tristate_buf(self, top, inst, name):
         """
@@ -263,8 +268,7 @@ class microblaze_vu_plus(microblaze):
             #self._connect_to_tristate_buf(top, inst, 'spi_rtl_sck')
             self._connect_to_tristate_buf(top, inst, 'spi_rtl_ss')
 
-        #top.assign_signal('wb_clk_i', 'sys_clk')
-        top.assign_signal('wb_clk_i', 'mb_clk')
+        top.assign_signal('wb_clk_i', self.input_clock)
         top.assign_signal('wb_rst_i', 'sys_rst')
 
         top.add_signal('mb_intr_v', width=4)

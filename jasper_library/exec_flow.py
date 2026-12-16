@@ -1,6 +1,7 @@
 #! /usr/bin/env python
 
 import os
+import shutil
 import sys
 import logging
 from argparse import ArgumentParser
@@ -122,7 +123,7 @@ if __name__ == '__main__':
     builddir = opts.builddir or opts.model[:-4]
 
     # logging stuff...
-    os.system('mkdir -p %s' % builddir)
+    os.makedirs(builddir, exist_ok=True)
     logger = logging.getLogger('jasper')
     logger.setLevel(logging.DEBUG)
 
@@ -266,72 +267,36 @@ if __name__ == '__main__':
         if opts.software:
             binary = backend.bin_loc
             bit_file = backend.bit_loc
-            hex_file = backend.hex_loc
-            mcs_file = backend.mcs_loc
-            prm_file = backend.prm_loc
             bitstream = backend.bitstream_loc
 
-            backend.output_fpg = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d.fpg' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-
-            #Generate the hex timestamp for the golden and multiboot images, if selected
-            if platform.boot_image == 'golden':
-                backend.output_bin = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_golden.bin' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_hex = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_golden.hex' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_mcs = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_golden.mcs' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_prm = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_golden.prm' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-            elif platform.boot_image == 'multiboot':
-                backend.output_bin = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_multiboot.bin' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_hex = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_multiboot.hex' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_mcs = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_multiboot.mcs' % (
-                tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                tf.start_time.tm_hour, tf.start_time.tm_min)
-                backend.output_prm = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d_multiboot.prm' % (
+            output_stem = tf.frontend_target_base[:-4] + '_%d-%02d-%02d_%02d%02d' % (
                 tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
                 tf.start_time.tm_hour, tf.start_time.tm_min)
 
             #Only generate the bof and fpg files if a toolflow image
             if platform.boot_image == 'toolflow':
-                # generate bot bof and fpg files for all platforms
-                backend.output_bof = tf.frontend_target_base[:-4]
-                backend.output_bof += '_%d-%02d-%02d_%02d%02d.bof' % (
-                    tf.start_time.tm_year, tf.start_time.tm_mon, tf.start_time.tm_mday,
-                    tf.start_time.tm_hour, tf.start_time.tm_min)
-                os.system('cp %s %s/top.bin' % (binary, backend.compile_dir))
-                os.system('cp %s %s/top.bit' % (bit_file, backend.compile_dir))
+                backend.output_fpg = output_stem + '.fpg'
+                backend.output_bof = output_stem + '.bof'
+                shutil.copyfile(binary, os.path.join(backend.compile_dir, 'top.bin'))
+                shutil.copyfile(bit_file, os.path.join(backend.compile_dir, 'top.bit'))
                 if platform.name.startswith("au"):
                    backend.mkfpg(bitstream, backend.output_fpg)
                 else:
                    backend.mkfpg(binary, backend.output_fpg)
                 print('Created %s/%s' % (backend.output_dir, backend.output_fpg))
 
-            # Only generate the hex and mcs files if a golden image or multiboot image
-            if platform.boot_image == 'golden' or platform.boot_image == 'multiboot':
-                os.system('cp %s %s/%s' % (
-                    binary, backend.output_dir, backend.output_bin))
-                os.system('cp %s %s/%s' % (
-                    hex_file, backend.output_dir, backend.output_hex))
-                os.system('cp %s %s/%s' % (
-                    mcs_file, backend.output_dir, backend.output_mcs))
-                os.system('cp %s %s/%s' % (
-                    prm_file, backend.output_dir, backend.output_prm))
-                print('Created bin file: %s/%s' % (backend.output_dir, backend.output_bin))
-                print('Created hex file: %s/%s' % (backend.output_dir, backend.output_hex))
-                print('Created mcs file: %s/%s' % (backend.output_dir, backend.output_mcs))
-                print('Created prm file: %s/%s' % (backend.output_dir, backend.output_prm))
+            elif platform.boot_image in ('golden', 'multiboot'):
+                flash_files = {'bin': binary, 'hex': backend.hex_loc,
+                               'mcs': backend.mcs_loc, 'prm': backend.prm_loc}
+                for ext in sorted(backend.required_flash_formats):
+                    if not os.path.isfile(flash_files[ext]):
+                        raise FileNotFoundError('Missing required flash image file: %s' % flash_files[ext])
+                for ext, source in flash_files.items():
+                    if ext in backend.required_flash_formats or os.path.lexists(source):
+                        filename = '%s_%s.%s' % (output_stem, platform.boot_image, ext)
+                        destination = os.path.join(backend.output_dir, filename)
+                        shutil.copyfile(source, destination)
+                        print('Created %s file: %s' % (ext, destination))
 
     # end
 

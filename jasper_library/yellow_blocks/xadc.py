@@ -9,7 +9,7 @@ class xadc(YellowBlock):
         bit more user friendly.
         '''
         self.platform_support = 'all'
-        self.requirements = ['wb_clk']
+        self.requires.append('wb_clk')
         self.add_source('xadc/xadc.v')
         self.add_source('xadc/xadc_wiz_0.xci')
 

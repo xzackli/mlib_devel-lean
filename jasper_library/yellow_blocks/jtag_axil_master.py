@@ -29,6 +29,8 @@ No yaml pins required.
 
 class jtag_axil_master(YellowBlock):
     def initialize(self):
+        self.requires.append('sys_clk')
+        self.provides.append('axil_clk')
         self.add_source('jtag_axil_master/*.xci')
         self.add_source('utils/cdc_synchroniser.vhd')
         self.module_name = 'jtag_axil_master'

@@ -3,7 +3,8 @@ from constraints import PortConstraint, ClockConstraint
 
 class spi_wb_bridge(YellowBlock):
     def initialize(self):
-        self.provides.append('wb_master')
+        self.requires.append('sys_clk')
+        self.provides.extend(['wb_master', 'wb_clk'])
         self.add_source('spi_wb_bridge')
 
     def modify_top(self,top):

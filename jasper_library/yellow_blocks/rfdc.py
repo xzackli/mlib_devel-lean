@@ -2,7 +2,9 @@
 from .yellow_block import YellowBlock
 from .yellow_block_typecodes import TYPECODE_RFDC
 from constraints import PortConstraint, ClockConstraint, RawConstraint, ClockGroupConstraint
+from helpers import tcl_word
 
+import math
 import os
 import struct
 from six import iteritems
@@ -132,8 +134,8 @@ class rfdc(YellowBlock):
           'Bypassed' : 1,
           'Coarse'   : 1,
           'Fine'     : 2,
-          'Off'      : 3,
-          False        : 0  # python seems to think 'Off' means 'False' and it messed with this map
+          'Off'      : 0,  # The partner of a DAC I/Q pair uses the disabled mixer value.
+          False      : 0   # Legacy YAML decoded the same mask option as False.
         }
         if gen < 2:
           # For the gen 1 28dr/29dr this had to be 0, whereas gen3 requires it to be one. Not sure if this is a vivado bug. But most
@@ -275,14 +277,8 @@ class rfdc(YellowBlock):
       #  t.clk_dist = 0 # distribute: off
 
       # validate platform user clk against expected core axi stream clk
-      if self.blk['Tile{:d}_enable'.format(tidx)]:
-        print("platform clk rate={:.3f}, rfdc clk={:.3f}".format(self.platform.user_clk_rate, t.axi_stream_clk))
-        if (t.axi_stream_clk != self.platform.user_clk_rate):
-          s = '\n\n'
-          s += 'ERROR: expected rfdc core axi stream clock rate {:.3f} MHz on tile {:d} does not match platform selected clock\n'
-          s += 'rate of {:.3f} MHz.\n'
-          s = s.format(t.axi_stream_clk, tidx, self.platform.user_clk_rate)
-          self.throw_error(s)
+      if t.enable:
+        self._validate_fabric_clock(t, tidx)
 
       self.tiles.append(t)
 
@@ -315,14 +311,8 @@ class rfdc(YellowBlock):
       #  t.clk_dist = 0 # distribute: off
 
       # validate platform user clk against expected core axi stream clk
-      if self.blk['Tile{:d}_enable'.format(tidx)]:
-        print("platform clk rate={:.3f}, rfdc clk={:.3f}".format(self.platform.user_clk_rate, t.axi_stream_clk))
-        if (t.axi_stream_clk != self.platform.user_clk_rate):
-          s = '\n\n'
-          s += 'ERROR: expected rfdc core axi stream clock rate {:.3f} MHz on tile {:d} does not match platform selected clock\n'
-          s += 'rate of {:.3f} MHz.\n'
-          s = s.format(t.axi_stream_clk, tidx, self.platform.user_clk_rate)
-          self.throw_error(s)
+      if t.enable:
+        self._validate_fabric_clock(t, tidx)
 
       self.tiles.append(t)
 
@@ -404,6 +394,22 @@ class rfdc(YellowBlock):
     for a in self.enabled_adcs:
       # TODO: should these be renamed to something like "rfdc_clkX", since "adc_clk" is a dominant name else where in the toolflow
       self.provides.append('adc_clk{:s}'.format(a[0]))
+
+  def _validate_fabric_clock(self, tile, index):
+    value = getattr(tile, 'axi_stream_clk', None)
+    try:
+      rate = float(value)
+    except (TypeError, ValueError, OverflowError):
+      rate = math.nan
+    if isinstance(value, bool) or not math.isfinite(rate) or rate <= 0:
+      self.throw_error('Invalid RFDC AXI stream clock on tile {}: {!r}'.format(index, value))
+    platform_rate = self.platform.user_clk_rate
+    print("platform clk rate={:.3f}, rfdc clk={:.3f}".format(platform_rate, rate))
+    # The mask label and Vivado Fabric_Freq both carry three decimal places in MHz.
+    if format(rate, '.3f') != format(platform_rate, '.3f'):
+      self.throw_error('RFDC AXI stream clock on tile {} is {:.3f} MHz and does not match '
+                       'the platform clock of {:.3f} MHz'.format(index, rate, platform_rate))
+    tile.axi_stream_clk = rate
 
 
   def modify_top(self, top):
@@ -1069,7 +1075,7 @@ class rfdc(YellowBlock):
 
     tcl_cmds.append('')
     tcl_cmds.append('# generate property list for manual device tree node generation')
-    tcl_cmds.append('set rfdc_dts_dir {:s}/rfdc'.format(jdts_dir))
+    tcl_cmds.append('set rfdc_dts_dir %s' % tcl_word(os.path.join(jdts_dir, 'rfdc')))
     tcl_cmds.append('file mkdir $rfdc_dts_dir')
     tcl_cmds.append('set ofile "${{rfdc_dts_dir}}/{:s}"'.format('rfdc.txt'))
     tcl_cmds.append('set rfdc [hsi::get_cells usp_rf_data_converter_0]')

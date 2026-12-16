@@ -5,7 +5,7 @@ class vcu128(YellowBlock):
     def initialize(self):
         self.add_source('infrastructure/vcu128_infrastructure.v')
         self.add_source('wbs_arbiter')
-        self.provides = ['sys_clk', 'sys_clk90', 'sys_clk180', 'sys_clk270']
+        self.provides = ['sys_clk', 'sys_clk90', 'sys_clk180', 'sys_clk270', 'mb_clk']
 
     def modify_top(self,top):
         inst = top.get_instance('vcu128_infrastructure', 'vcu128_infrastructure_inst')

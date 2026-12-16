@@ -51,23 +51,25 @@ classdef InfoBlock
         function rstr = to_table_row(obj)
             % Return the InfoBlock information in string form for the
             % information table.
-            rstr = '';
-            rstr = [rstr, design_info.strip_system_from_name(obj.parent_block), '\t'];
-            rstr = [rstr, obj.parent_tag, '\t'];
-            rstr = [rstr, regexprep(obj.block, '.*/', ''), '\t'];
-            replace_newlines = strrep(obj.info, newline, ' ');
-            replace_spaces = strrep(replace_newlines, ' ', '\\_');
-            %replace_spaces = strrep(replace_spaces, char(10), '');
-            if isempty(regexp(replace_spaces, '\n$', 'ONCE')) == 1,
-                rstr = [rstr, replace_spaces, '\n'];
+            fields = {design_info.strip_system_from_name(obj.parent_block), obj.parent_tag, ...
+                regexprep(obj.block, '.*/', ''), obj.info};
+            fields = cellfun(@design_info.InfoBlock.table_field, fields, 'UniformOutput', false);
+            rstr = [strjoin(fields, char(9)), newline];
+        end
+    end
+
+    methods (Static, Access = private)
+        function value = table_field(value)
+            % The supported .fpg reader only decodes the space escape.
+            % Normalize record delimiters until the reader supports a lossless format.
+            value = regexprep(value, '\r\n|[\x00\t\r\n]', ' ');
+            if isempty(strtrim(value))
+                % Keep the legacy blank placeholder in this whitespace-delimited format.
+                value = '""';
             else
-                rstr = [rstr, replace_spaces];
-            end
-            if isempty(strtrim(rstr)) == 1,
-                error('Big problem, empty string!');
+                value = strrep(value, ' ', '\_');
             end
         end
     end
-    
 end
 

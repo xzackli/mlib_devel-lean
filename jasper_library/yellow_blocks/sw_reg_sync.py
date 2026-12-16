@@ -10,7 +10,7 @@ class sw_reg_sync(YellowBlock):
         '''
         self.typecode = TYPECODE_SWREG
         self.platform_support = 'all'
-        self.requirements = ['wb_clk']
+        self.requires.append('wb_clk')
         if self.blk['io_dir'] == 'To Processor':
             self.add_source('wb_register_simulink2ppc_sync')
         elif self.blk['io_dir'] == 'From Processor':

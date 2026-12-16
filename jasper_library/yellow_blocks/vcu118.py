@@ -64,6 +64,8 @@ class vcu118(YellowBlock):
             RawConstraint("set_property BITSTREAM.CONFIG.SPI_32BIT_ADDR YES [current_design]"),
         ]
 
+    promgen_outputs = ('mcs', 'prm')
+
     def gen_tcl_cmds(self):
         tcl_cmds = {}
         tcl_cmds['promgen'] = ['write_cfgmem -force -format mcs -interface spix4 -size 1024  -loadbit "up 0x01002000 ./myproj.runs/impl_1/top.bit " -checksum -file "./myproj.runs/impl_1/top.mcs"']

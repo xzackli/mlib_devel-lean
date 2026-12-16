@@ -17,6 +17,10 @@ function infoblocks = sblock_to_info(block)
         if isempty(strtrim(parm)) == 1,
             error('Block %s: parameter is empty?', block);
         end
+        if strcmp(tag, 'casper:info') && strcmp(parm, 'info'),
+            infoblocks(ctr) = design_info.InfoBlock(lower(parm), value, block, tag);
+            continue;
+        end
         if isempty(strtrim(value)) == 1,
             warning('Block %s: parameter %s has an empty value? Defaulting to ""', ...
                 block, strtrim(value));

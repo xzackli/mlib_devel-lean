@@ -13,6 +13,7 @@ class au50(YellowBlock):
         self.add_source('alveo_onehundred_gbe/')
         self.add_source('au50')
         self.provides = [
+            "axil_clk",
             "sys_clk",
             "sys_clk90",
             "sys_clk180",

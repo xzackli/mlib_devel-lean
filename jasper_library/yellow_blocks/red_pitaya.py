@@ -9,6 +9,7 @@ class red_pitaya(YellowBlock):
         self.add_source('utils/cdc_synchroniser.vhd')
         self.add_source('red_pitaya')
         self.provides = [
+            "axil_clk",
             "adc_clk",
             "adc_clk90",
             "adc_clk180",

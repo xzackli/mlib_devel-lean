@@ -250,6 +250,9 @@ class YellowBlock(object):
         """
         return []
 
+    # Additional flash files required when this block's PROM commands run.
+    promgen_outputs = ()
+
     def gen_tcl_cmds(self):
         """
         Generate a dictionary of tcl command lists, to be executed at compile time.

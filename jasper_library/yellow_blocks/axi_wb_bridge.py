@@ -2,6 +2,8 @@ from .yellow_block import YellowBlock
 
 class axi_wb_bridge(YellowBlock):
     def initialize(self):
+        self.requires.append('axil_clk')
+        self.provides.append('wb_clk')
         self.add_source('axi_wb_bridge/ip_repo/peralex.com_user_axi_slave_wishbone_classic_master_1.0/axi_slave_wishbone_classic_master.vhd')
 
     def modify_top(self, top):

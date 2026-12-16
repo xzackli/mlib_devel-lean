@@ -65,8 +65,7 @@ function write_info_table(filename, sysname, blks)
             fprintf('\nERROR: Could not get table row for block(%s), parent(%s) info(%s)\n', blk.block, blk.parent_block, blk.info)
             error('');
         end
-        fprintf(fid, blkstr);
+        fprintf(fid, '%s', blkstr);
     end
-    fprintf(fid, '');
     fclose(fid);
 end

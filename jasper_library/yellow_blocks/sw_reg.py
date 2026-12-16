@@ -12,12 +12,16 @@ class sw_reg(YellowBlock):
         '''
         self.typecode = TYPECODE_SWREG
         self.platform_support = 'all'
-        self.requirements = ['wb_clk']
+        bus_clk = 'axil_clk' if self.platform.mmbus_architecture[0] == 'AXI4-Lite' else 'wb_clk'
+        self.requires.append(bus_clk)
         if not hasattr(self, 'init_val'):
             self.init_val = 0
         if self.blk['io_dir'] == 'To Processor':
             self.add_source('wb_register_simulink2ppc')
         elif self.blk['io_dir'] == 'From Processor':
+            # Older peripheral files can contain a literal hex string.
+            if isinstance(self.init_val, str):
+                self.init_val = int(self.init_val, 16)
             self.add_source('wb_register_ppc2simulink')
 
     def modify_top(self,top):

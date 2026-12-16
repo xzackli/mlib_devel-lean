@@ -12,15 +12,14 @@ class bram(YellowBlock):
 
         if self.platform.mmbus_architecture[0] == 'AXI4-Lite':
             self.typecode = TYPECODE_BRAM
-            self.requirements = ['axil_clk']
-            self.requirements = ['sys_clk']
+            self.requires.extend(['axil_clk', 'user_clk'])
             self.depth = 2**self.addr_width
             self.n_registers = int(self.reg_prim_output) + int(self.reg_core_output)
             
         else:
             self.typecode = TYPECODE_SWREG
             self.platform_support = 'all'
-            self.requirements = ['wb_clk']
+            self.requires.append('wb_clk')
             self.add_source('wb_bram')
             self.depth = 2**self.addr_width
             self.n_registers = int(self.reg_prim_output) + int(self.reg_core_output)

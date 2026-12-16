@@ -47,14 +47,16 @@ function rcs_init(blk, varargin),
 
   % application info
 
-  path = which(gcs);
-  indices = regexp(path,['/']);
-  if isempty(indices),
+  app_path = get_param(bdroot(blk), 'FileName');
+  if isempty(app_path),
     disp('rcs_init: Model must be saved to get revision info for it, using current time as revision');
     app_src = 'timestamp';
-  else,      
-    app_dir = path(1:indices(length(indices)));
-    app_file = path(indices(length(indices))+1:length(path));
+  else,
+    [app_dir, app_name, app_ext] = fileparts(app_path);
+    app_file = [app_name, app_ext];
+    if isempty(app_dir),
+      app_dir = pwd;
+    end
   end
 
   app_revision = 0;
@@ -68,13 +70,13 @@ function rcs_init(blk, varargin),
   end
 
   app_timestamp = 0;
-  if isempty(indices),
+  if isempty(app_path),
     [app_timestamp_result, app_timestamp] = get_current_time();
   else,
-    [app_timestamp_result, app_timestamp] = get_timestamp(system_os, path);
+    [app_timestamp_result, app_timestamp] = get_timestamp(app_path);
   end
   if app_timestamp_result ~= 0,
-    disp('rcs_init: Failed to get timestamp info for design. No revision info possible!');
+    fprintf('rcs_init: Could not read modification time for "%s"; using timestamp zero.\n', app_path);
   end
 
   %set up application registers
@@ -167,49 +169,31 @@ end
 
 % returns current time in number of seconds since epoch
 function [result, timestamp] = get_current_time()
-  timestamp = round(etime(clock, [1970 1 1 0 0 0]));
+  timestamp = round(posixtime(datetime('now', 'TimeZone', 'UTC')));
   result = 0;
 end
 
-function [result, timestamp] = get_timestamp(system_os, path)
+function [result, timestamp] = get_timestamp(path)
   result = 1;
-  if strcmp(system_os,'windows') == 1,
-  %TODO windows timestamp
-    disp('rcs_init: can''t do timestamp in Windoze yet');
-    clog('rcs_init: can''t do timestamp in Windoze yet','error');
-
-  elseif strcmp(system_os, 'linux'),
-    % take last modification time as timestamp
-    % in seconds since epoch
-    [s, r] = system(['ls -l --time-style=+%s ',path]);
-    if s == 0,
-      info = regexp(r,'\s+','split');
-      timestamp = str2num(info{6});     
-      
-      if isnumeric(timestamp),
-        result = 0;
-      end
-    else
-      disp('rcs_init: failure using ''ls -l ',path,''' in Linux');
-      clog('rcs_init: failure using ''ls -l ',path,''' in Linux','error');
-    end     
-  else
-    disp(['rcs_init: unknown os ',system_os]);
-    clog(['rcs_init: unknown os ',system_os],'error');
+  timestamp = 0;
+  try
+    target = java.io.File(path);
+    options = javaArray('java.nio.file.LinkOption', 0);
+    mtime = java.nio.file.Files.getLastModifiedTime(target.toPath(), options);
+    timestamp = floor(double(mtime.toMillis()) / 1000);
+    result = 0;
+  catch err
+    clog(sprintf('rcs_init: could not stat "%s": %s', path, err.message), 'error');
   end
-
-  return;
 end
 
 function [system_os] = determine_os()
-  %following os detection logic lifted from gen_xps_files, thanks Dave G
-  [s,w] = system('uname -a');
-
-  system_os = 'linux';
-  if s ~= 0
+  if ispc
     system_os = 'windows';
-  elseif ~isempty(regexp(w,'Linux'))
-    system_os = 'linux';
+  elseif isunix
+    system_os = 'unix';
+  else
+    system_os = 'unknown';
   end
 
   clog([system_os,' system detected'],'rcs_init_debug');
@@ -226,88 +210,72 @@ function [result, revision, dirty] = get_revision_info(system_os, rev_sys, dir, 
       %TODO git in windows
       disp('rcs_init: can''t handle git in Windows yet');
       clog('rcs_init: can''t handle git in Windows yet','error');
-    elseif strcmp(system_os,'linux') == 1,
-      
-      %get latest commit
-      [s, r] = system(['cd ',dir,'; git log -n 1 --abbrev-commit ',file,'| grep commit']);
-      if s == 0,
-        % get first commit from log
-        indices=regexp(r,[' ']);
-        if length(indices) ~= 0,
-          revision = uint32(0);
-          % convert text to 28 bit value
-          for n = 0:6,
-            revision = bitor(revision, bitshift(uint32(hex2dec(r(indices(1)+n+1))), (6-n)*4));       
-          end        
-          result = 0;
-        end
+    elseif strcmp(system_os,'unix') == 1,
+      git = ['git --literal-pathspecs -C ', shell_quote(dir)];
+      pathspec = ' --';
+      if ~isempty(file),
+        pathspec = [pathspec, ' ', shell_quote(file)];
+      end
 
-        % determine if dirty. If file, must not appear as being modified, if whole repository, must be clean
-        dirty = system(['git diff-index --quiet HEAD -- ', file]);
-      else
-        disp(['rcs_init: failure using ''cd ',dir,'; git log -n 1 --abbrev-commit ',file,' | grep commit'' in Linux']);
-        clog(['rcs_init: failure using ''cd ',dir,'; git log -n 1 --abbrev-commit ',file,' | grep commit'' in Linux'], 'error');
-      end     
+      [status, output] = system([git, ' log -1 --format=%H', pathspec]);
+      hash = regexp(strtrim(output), '^[0-9a-f]{7,}$', 'match', 'once');
+      if status ~= 0 || isempty(hash),
+        fprintf('rcs_init: git log failed for "%s": %s\n', fullfile(dir, file), output);
+        return;
+      end
+
+      [status, output] = system([git, ' status --porcelain=v1 --untracked-files=no --ignore-submodules=untracked', pathspec]);
+      if status ~= 0,
+        fprintf('rcs_init: git status failed for "%s": %s\n', fullfile(dir, file), output);
+        return;
+      end
+
+      revision = uint32(hex2dec(hash(1:7)));
+      dirty = ~isempty(output);
+      result = 0;
 
     else
       disp(['rcs_init: unrecognised os ',system_os]);
     end
   elseif strcmp(rev_sys, 'svn') == 1,
+    target = fullfile(dir, file);
     if strcmp(system_os,'windows') == 1,
-      % tortoiseSVN
-      [usr_r,usr_rev] = system(sprintf('%s %s\%s', 'SubWCRev.exe', dir, file));
-
-      if (usr_r == 0) %success
-        if (~isempty(regexp(usr_rev,'Local modifications'))) % we have local mods
-          dirty = 1;
-        else
-          dirty = 0;
-        end
-
-        temp=regexp(usr_rev,'Updated to revision (?<rev>\d+)','tokens');
-        if (~isempty(temp))
-          revision = str2num(temp{1}{1});
-        else 
-          temp=regexp(usr_rev,'Last committed at revision (?<rev>\d+)','tokens');
-          if (~isempty(temp))
-            revision = str2num(temp{1}{1});
-          end
-        end 
-        clog(['tortioseSVN revision :',num2str(revision),' dirty: ',num2str(dirty)],'rcs_init_debug');   
-        result = 0;
-      else
-        disp(['rcs_init: failure using ''SubWCRev.exe ',dir,'\',file,''' in Windoze']);
-        clog(['rcs_init: failure using ''SubWCRev.exe ',dir,'\',file,''' in Windoze'],'rcs_init_debug');
+      % TortoiseSVN accepts a file or directory as its working-copy target.
+      [status, output] = system(['SubWCRev.exe "', target, '"']);
+      token = regexp(output, 'Updated to revision (\d+)', 'tokens', 'once');
+      if isempty(token),
+        token = regexp(output, 'Last committed at revision (\d+)', 'tokens', 'once');
       end
-    elseif strcmp(system_os, 'linux'), % svn in linux
-      
-      %revision number
-      [usr_r,usr_rev] = system(sprintf('%s %s%s', 'svn info', dir, file));
-      if (usr_r == 0)
-        temp=regexp(usr_rev,'Revision: (?<rev>\d+)','tokens');
-        if (~isempty(temp))
-            revision = str2num(temp{1}{1});
-        end
-        
-        %modified status
-        [usr_r,usr_rev] = system(sprintf('%s %s%s', 'svn status 2>/dev/null | grep ''^[AMD]'' | wc -l', dir, file));
-        if (usr_r == 0)
-            if (str2num(usr_rev) > 0)
-                dirty = 1;
-            else
-                dirty = 0;
-            end
-        else
-          disp(['rcs_init: failure using ''svn status ',dir,file,''' in Linux']);
-          clog(['rcs_init: failure using ''svn status ',dir,file,''' in Linux'],'error');
-        end
-        if isnumeric(revision), 
-          result = 0;
-        end
-      else
-        disp(sprintf('rcs_init: failure using ''svn info ''%s%s'' in Linux\nError msg: ''%s''', dir, file, usr_rev));
-        clog(sprintf('rcs_init: failure using ''svn info ''%s%s'' in Linux\nError msg: ''%s''', dir, file ,usr_rev), 'error');
+      if status ~= 0 || isempty(token),
+        fprintf('rcs_init: SubWCRev.exe failed for "%s": %s\n', target, output);
+        return;
       end
+      revision = str2double(token{1});
+      dirty = contains(output, 'Local modifications');
+      clog(['tortoiseSVN revision :',num2str(revision),' dirty: ',num2str(dirty)],'rcs_init_debug');
+      result = 0;
+    elseif strcmp(system_os, 'unix'),
+      % A trailing peg delimiter also permits literal @ characters in the path.
+      svn_target = [' -- ', shell_quote([target, '@']), ' 2>&1'];
+      [status, output] = system(['LC_ALL=C svn info', svn_target]);
+      token = regexp(output, '(?m)^Revision: (\d+)$', 'tokens', 'once');
+      if status ~= 0 || isempty(token),
+        fprintf('rcs_init: svn info failed for "%s": %s\n', target, output);
+        return;
+      end
+
+      [status, output] = system(['LC_ALL=C svn status --quiet', svn_target]);
+      if status ~= 0 || ~isempty(regexp(output, '(?m)^svn:', 'once')),
+        fprintf('rcs_init: svn status failed for "%s": %s\n', target, output);
+        return;
+      end
+
+      revision = str2double(token{1});
+      % SVN status columns 1, 2 and 7 describe item, property and tree changes.
+      % A lock token and other administrative flags alone do not mark a build dirty.
+      dirty = ~isempty(regexp(output, '(?m)^(?:[ACDMR!~].{6}|.[MC].{5}|.{6}C)[ \t]', 'once'));
+      result = 0;
+
     else
       disp(['rcs_init: unrecognised os ',system_os]);
     end 
@@ -320,3 +288,7 @@ function [result, revision, dirty] = get_revision_info(system_os, rev_sys, dir, 
   return; 
 end
 
+function quoted = shell_quote(value)
+  quote = char(39);
+  quoted = [quote, strrep(value, quote, [quote '"' quote '"' quote]), quote];
+end

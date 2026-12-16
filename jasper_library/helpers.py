@@ -17,3 +17,9 @@ def write_file(fn,str):
     fh = open(fn,'w')
     fh.write(str)
     fh.close()
+
+
+def tcl_word(value):
+    """Quote a literal Tcl word, before any command-specific list parsing."""
+    return '"' + ''.join('\\' + char if char in '\\$[]"'
+                         else char for char in value) + '"'
