@@ -46,13 +46,11 @@ function bus_expand_init(blk, varargin)
 clog('entering bus_expand_init','trace');
 
 check_mask_type(blk, 'bus_expand');
-munge_block(blk, varargin{:});
 
 defaults = {'mode', 'divisions of equal size', 'outputNum', 2, 'outputWidth', 8, ...
   'outputBinaryPt', 7, 'outputArithmeticType', 1, ...
   'outputToWorkspace', 'off', 'variablePrefix', 'out', ...
-  'outputToModelAsWell', 'off', 'block_version', 1};
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  'outputToModelAsWell', 'off', 'block_version', 1, 'draw_version', 3};
 
 % check the params
 mode = get_var('mode', 'defaults', defaults, varargin{:});
@@ -78,23 +76,29 @@ if (strcmp(mode, 'divisions of arbitrary size') == 1),
     end
 end
 
+equal_divisions = strcmp(mode, 'divisions of equal size');
 if strcmp(mode, 'divisions of arbitrary size'),
   outputNum = length(outputWidth);
 else
-  if ((outputNum <= 0) || isnan(outputNum) || (~isnumeric(outputNum))),
-    error('Need one or more outputs!');
-  end
+  validateattributes(outputNum, {'numeric'}, {'real', 'scalar', 'finite', 'integer', 'positive'}, ...
+    'bus_expand_init', 'outputNum');
 end
 
-if strcmp(mode, 'divisions of equal size'),
+if equal_divisions,
     vals = 1;
 else
     vals = outputNum;
 end
+max_bits = uint64(flintmax);
+total_bits = uint64(0);
 for div = 1:vals,
-  if ((outputWidth(div) <= 0) || isnan(outputWidth(div)) || (~isnumeric(outputWidth(div)))),
-    error('Need non-zero output width!');
+  validateattributes(outputWidth(div), {'numeric'}, {'real', 'finite', 'integer', 'positive'}, ...
+    'bus_expand_init', 'outputWidth');
+  width_bits = uint64(outputWidth(div));
+  if width_bits > max_bits - total_bits
+    error('Total bus width exceeds the exact integer range for Slice offsets');
   end
+  total_bits = total_bits + width_bits;
   if ((outputBinaryPt(div) > outputWidth(div)) || isnan(outputBinaryPt(div)) || (~isnumeric(outputBinaryPt(div)))),
     error('Binary point > output width makes no sense!');
   end
@@ -113,11 +117,17 @@ for div = 1:vals,
   end
 
 end
+if equal_divisions && uint64(outputNum) > idivide(max_bits, total_bits)
+  error('Total bus width exceeds the exact integer range for Slice offsets');
+end
 
-if strcmp(outputToWorkspace,'on') == 1,
+log_to_workspace = strcmp(outputToWorkspace, 'on');
+if log_to_workspace,
   if (~isvarname(variablePrefix)),
     error('That is not a valid variable name!'); end;
 end
+
+if same_state_exact(blk, 'defaults', defaults, varargin{:}), return, end
 
 munge_block(blk, varargin{:});
 
@@ -130,13 +140,16 @@ xSize = 100; ySize = 20; xStart = 100; yPos = 100;
 % one input for the bus
 reuse_block(blk, 'bus_in', 'built-in/inport', 'Position', [xStart, yPos, xStart + (xSize/2), yPos + ySize]);
 
-acc_bits = 0;
+acc_bits = uint64(0);
 config_string = '';
 portnum = 1;
+workspace_count = 0;
+output_to_model = strcmp(outputToWorkspace, 'off') || ...
+    (log_to_workspace && strcmp(outputToModelAsWell, 'on'));
 
 % draw the output chains
 for p = 1 : outputNum,
-    if strcmp(mode, 'divisions of equal size'),
+    if equal_divisions,
         index = 1;
     else
         index = p;
@@ -144,7 +157,7 @@ for p = 1 : outputNum,
 
     boolean = 'off';
     discard = false;
-    width = outputWidth(index);
+    width = uint64(outputWidth(index));
     bin_pt = outputBinaryPt(index);
     switch outputArithmeticType(index),
         case 1
@@ -169,8 +182,8 @@ for p = 1 : outputNum,
 
         reuse_block(blk, sliceName, 'xbsIndex_r4/Slice', ...
             'Position', [xPos, yPos, xPos + (xSize/2), yPos + ySize], ...
-            'boolean_output', boolean, 'nbits', num2str(width), ...
-            'bit1', num2str(-1 * acc_bits));
+            'boolean_output', boolean, 'nbits', sprintf('%u', width), ...
+            'bit1', sprintf('%d', -int64(acc_bits)));
         xPos = xPos + (xSize * 2);
         add_line(blk, ['bus_in', '/1'], [sliceName, '/1']);
 
@@ -186,7 +199,7 @@ for p = 1 : outputNum,
         xPos = xPos + (xSize * 2);
 
         % to workspace?
-        if strcmp(outputToWorkspace,'on') == 1,
+        if log_to_workspace,
             % the gateway out block
             gatewayOutName = sprintf('gatewayOut%i', blockNum);
             reuse_block(blk, gatewayOutName, 'xbsIndex_r4/Gateway Out', ...
@@ -214,9 +227,10 @@ for p = 1 : outputNum,
                 add_line(blk, [sliceName, '/1'], [gatewayOutName, '/1']);
             end
             add_line(blk, [gatewayOutName, '/1'], [toWorkspaceName, '/1'], 'autorouting', 'on');
+            workspace_count = workspace_count + 1;
             yPos = yPos + (ySize * 2);
         end
-        if ((strcmp(outputToWorkspace,'on') == 1) && (strcmp(outputToModelAsWell,'on') == 1)) || (strcmp(outputToWorkspace,'off') == 1),
+        if output_to_model,
             % the output block
             outName = sprintf('out%i', blockNum);
             if (blockNum == 1),
@@ -231,29 +245,29 @@ for p = 1 : outputNum,
             else
                 add_line(blk, [sliceName, '/1'], [outName, '/1']);
             end
+            portnum = portnum + 1;
             yPos = yPos + (ySize * 2);
         end
-        portnum = portnum + 1;
     end % /discard
-    % Keep MSB-relative offsets signed even when the mask width is unsigned.
-    acc_bits = acc_bits + double(width);
+    acc_bits = acc_bits + width;
 end
 
 % remove unconnected blocks
 clean_blocks(blk);
 
 % update format string so we know what's going on with this block
-if strcmp(show_format, 'on')
-    displayString = sprintf('%d outputs: %s', outputNum, config_string);
-else
-    displayString = sprintf('%d outputs', outputNum);
+displayString = sprintf('%d outputs', portnum - 1);
+if strcmp(show_format, 'on') && ~isempty(config_string)
+    displayString = sprintf('%s: %s', displayString, config_string(1:end-1));
 end
-if strcmp(outputToWorkspace,'on') == 1,
-    displayString = sprintf('%s, %s_?', displayString, variablePrefix);
+if log_to_workspace,
+    sink_label = 'workspace sinks';
+    if workspace_count == 1, sink_label = 'workspace sink'; end
+    displayString = sprintf('%s, %d %s (%s_?)', displayString, workspace_count, sink_label, variablePrefix);
 end
 set_param(blk, 'AttributesFormatString', displayString);
 
-save_state(blk, 'defaults', defaults, varargin{:});  % save and back-populate mask parameter values
+save_state(blk, 'defaults', defaults, varargin{:});
 
 clog('exiting bus_expand_init','trace');
 

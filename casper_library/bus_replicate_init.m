@@ -30,6 +30,15 @@ function bus_replicate_init(blk, varargin)
   
   check_mask_type(blk, 'bus_replicate');
 
+  replication = get_var('replication', 'defaults', defaults, varargin{:});
+  if islogical(replication) && isscalar(replication)
+    replication = double(replication);
+  end
+  if ~isempty(replication)
+    validateattributes(replication, {'numeric'}, {'real', 'scalar', 'finite', 'integer', 'nonnegative'}, ...
+      'bus_replicate_init', 'replication');
+  end
+
   if same_state(blk, 'defaults', defaults, varargin{:}), return, end
   munge_block(blk, varargin{:});
 
@@ -40,7 +49,6 @@ function bus_replicate_init(blk, varargin)
   del_w = 30; del_d = 20;
   bus_create_w = 50;
 
-  replication     = get_var('replication', 'defaults', defaults, varargin{:});
   latency         = get_var('csp_latency', 'defaults', defaults, varargin{:});
   misc            = get_var('misc', 'defaults', defaults, varargin{:});
   implementation  = get_var('implementation', 'defaults', defaults, varargin{:});
@@ -48,7 +56,7 @@ function bus_replicate_init(blk, varargin)
   delete_lines(blk);
 
   %default state, do nothing 
-  if replication == 0 || isempty(replication),
+  if isempty(replication) || replication == 0,
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values
     clog('exiting bus_replicate_init', {log_group, 'trace'});
@@ -79,8 +87,8 @@ function bus_replicate_init(blk, varargin)
   end 
 
   xpos_tmp = xpos;
-  rps = replication^(1/latency);
   if latency > 0,
+    rps = replication^(1/latency);
     prev_rep_required = 1;
 
     for stage_index = 0:latency-1,  

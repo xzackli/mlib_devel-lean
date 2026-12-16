@@ -31,11 +31,12 @@ function bus_delay_init(blk, varargin)
     'enable', 'on', ...
     'csp_latency', 1, ...
     'misc', 'off', ...
-    'reg_retiming', 'on'};
+    'reg_retiming', 'on', ...
+    'draw_version', 1};
   
   check_mask_type(blk, 'bus_delay');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
+  if same_state_exact(blk, 'defaults', defaults, varargin{:}), return, end
 
   xpos = 50; xinc = 80;
   ypos = 50; yinc = 50;
@@ -53,8 +54,8 @@ function bus_delay_init(blk, varargin)
   latency       = get_var('csp_latency', 'defaults', defaults, varargin{:});
   reg_retiming  = get_var('reg_retiming', 'defaults', defaults, varargin{:});
 
-  %default state, do nothing 
-  if latency == -1,
+  % Empty data or the library latency sentinel needs no child blocks.
+  if isempty(n_bits) || latency == -1,
     begin_bus_redraw(blk, varargin{:});
     clean_blocks(blk);
     save_state(blk, 'defaults', defaults, varargin{:});  % Save and back-populate mask parameter values

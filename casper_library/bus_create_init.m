@@ -39,12 +39,11 @@ clog('entering bus_create_init','trace');
 check_mask_type(blk, 'bus_create');
 
 defaults = {'inputNum', 2};
-if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-
-% check the params
 inputNum = get_var('inputNum', 'defaults', defaults, varargin{:});
-if (isnan(inputNum) || (~isnumeric(inputNum))),
-    errordlg('Number of inputs must be natural number'); error('Number of inputs must be natural number'); end;
+validateattributes(inputNum, {'numeric'}, {'real', 'scalar', 'finite', 'integer', 'nonnegative'}, ...
+    'bus_create_init', 'inputNum');
+
+if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 
 munge_block(blk, varargin{:});
 

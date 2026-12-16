@@ -29,12 +29,12 @@ function bus_mux_init(blk, varargin)
     'n_bits', [8 7 3 4], ...
     'mux_latency', 0, ...
     'cmplx', 'off', ...
-    'misc', 'off'};
+    'misc', 'off', ...
+    'draw_version', 4};
   
   check_mask_type(blk, 'bus_mux');
 
-  if same_state(blk, 'defaults', defaults, varargin{:}), return, end
-  munge_block(blk, varargin{:});
+  if same_state_exact(blk, 'defaults', defaults, varargin{:}), return, end
 
   xpos = 50; xinc = 150;
   ypos = 50; yinc = 60;
@@ -52,6 +52,42 @@ function bus_mux_init(blk, varargin)
   misc          = get_var('misc', 'defaults', defaults, varargin{:});
   cmplx         = get_var('cmplx', 'defaults', defaults, varargin{:});
 
+  validateattributes(n_inputs, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer', 'nonnegative'}, ...
+    'bus_mux_init', 'n_inputs');
+  n_inputs = double(n_inputs);
+  if n_inputs ~= 0
+    if islogical(n_bits), n_bits = double(n_bits); end
+    validateattributes(n_bits, {'numeric'}, {'real', 'vector', 'nonempty', 'finite', 'integer', 'positive'}, ...
+      'bus_mux_init', 'n_bits');
+    len = numel(n_bits);
+    % Each data expander drives one Slice per field. In multi-bus mode
+    % the select expander and the output Concat also have one port per field.
+    if len > 1024
+      error('A bus_mux expander supports at most 1024 fields per bus');
+    end
+    % A Mux selects between fields of a single bus or between input buses.
+    if n_inputs == 1, inputs = len;
+    else, inputs = n_inputs;
+    end
+    if inputs > 1024
+      error('A Xilinx Mux supports at most 1024 data inputs');
+    end
+    n_bits = uint64(n_bits);
+    width_factor = 1;
+    if strcmp(cmplx, 'on'), width_factor = 2; end
+
+    % Check component widths against the final packed bus limit before scaling.
+    remaining_bits = uint64(flintmax / width_factor);
+    for width = n_bits(:).'
+      if width > remaining_bits
+        error('Total bus width exceeds the exact integer range for Slice offsets');
+      end
+      remaining_bits = remaining_bits - width;
+    end
+    output_width = ['[', strtrim(sprintf('%u ', n_bits .* uint64(width_factor))), ']'];
+  end
+
+  munge_block(blk, varargin{:});
   delete_lines(blk);
 
   %default state, do nothing 
@@ -62,9 +98,6 @@ function bus_mux_init(blk, varargin)
     return;
   end
   
-  len = length(n_bits);
-  if strcmp(cmplx, 'on'), n_bits = 2*n_bits; end
-
   % the mux depth depends on
   % whether splitting one input, or many
   if n_inputs == 1, depth = muxi_d*len;
@@ -109,22 +142,23 @@ function bus_mux_init(blk, varargin)
   % data bus expand layer %
   %%%%%%%%%%%%%%%%%%%%%%%%%
 
-  if n_inputs == 1, inputs = len;
-  else, inputs = n_inputs;
-  end
-
   xpos = xpos + bus_expand_w/2;  
   ypos_tmp = ypos + (n_muxes*muxi_d)/2;
 
-  % one bus_expand for sel input
-  reuse_block(blk, 'sel_expand', 'casper_library_flow_control/bus_expand', ...
-    'mode', 'divisions of equal size', ...
-    'outputNum', num2str(n_muxes), ...
-    'outputWidth', num2str(ceil(log2(inputs))), 'outputBinaryPt', '0', 'outputArithmeticType', '0', ...
-    'show_format', 'on', 'outputToWorkspace', 'off', ...
-    'variablePrefix', '', 'outputToModelAsWell', 'on', ...
-    'Position', [xpos-bus_expand_w/2 ypos_tmp-(n_muxes*muxi_d)/2 xpos+bus_expand_w/2 ypos_tmp+(n_muxes*muxi_d)/2]);
-  add_line(blk, 'sel/1', 'sel_expand/1');
+  if inputs == 1,
+    reuse_block(blk, 'sel_term', 'built-in/Terminator', ...
+      'Position', [xpos-10 ypos_tmp-10 xpos+10 ypos_tmp+10]);
+    add_line(blk, 'sel/1', 'sel_term/1');
+  else
+    reuse_block(blk, 'sel_expand', 'casper_library_flow_control/bus_expand', ...
+      'mode', 'divisions of equal size', ...
+      'outputNum', num2str(n_muxes), ...
+      'outputWidth', num2str(ceil(log2(inputs))), 'outputBinaryPt', '0', 'outputArithmeticType', '0', ...
+      'show_format', 'on', 'outputToWorkspace', 'off', ...
+      'variablePrefix', '', 'outputToModelAsWell', 'on', ...
+      'Position', [xpos-bus_expand_w/2 ypos_tmp-(n_muxes*muxi_d)/2 xpos+bus_expand_w/2 ypos_tmp+(n_muxes*muxi_d)/2]);
+    add_line(blk, 'sel/1', 'sel_expand/1');
+  end
 
   ypos_tmp = ypos_tmp + (n_muxes*muxi_d)/2 + yinc;
 
@@ -133,7 +167,7 @@ function bus_mux_init(blk, varargin)
     ypos_tmp = ypos_tmp + depth/2;
     reuse_block(blk, ['expand', num2str(n)], 'casper_library_flow_control/bus_expand', ...
       'mode', 'divisions of arbitrary size', ...
-      'outputWidth', mat2str(n_bits), ...
+      'outputWidth', output_width, ...
       'outputBinaryPt', ['[',num2str(zeros(1, length(n_bits))),']'], ...
       'outputArithmeticType', ['[',num2str(zeros(1, length(n_bits))),']'], ...
       'show_format', 'on', 'outputToWorkspace', 'off', ...
@@ -152,27 +186,38 @@ function bus_mux_init(blk, varargin)
   xpos = xpos + mux_w/2;
   ypos_tmp = ypos + (n_muxes*muxi_d) + yinc;
 
-  for n = 0:n_muxes-1,
-    ypos_tmp = ypos_tmp + depth/2;
-    
-    reuse_block(blk, ['mux', num2str(n)], 'xbsIndex_r4/Mux', ...
-      'inputs', num2str(inputs), 'latency', num2str(mux_latency), ...
-      'Position', [xpos-mux_w/2 ypos_tmp-depth/2 xpos+mux_w/2 ypos_tmp+depth/2]);
-    
-    add_line(blk, ['sel_expand/', num2str(n+1)], ['mux', num2str(n), '/1']);
+  if inputs == 1,
+    single_field_src = 'expand0/1';
+    if mux_latency ~= 0,
+      reuse_block(blk, 'data_delay', 'xbsIndex_r4/Delay', ...
+        'latency', num2str(mux_latency), 'reg_retiming', 'on', ...
+        'Position', [xpos-del_w/2 ypos_tmp-del_d/2 xpos+del_w/2 ypos_tmp+del_d/2]);
+      add_line(blk, single_field_src, 'data_delay/1');
+      single_field_src = 'data_delay/1';
+    end
+  else
+    for n = 0:n_muxes-1,
+      ypos_tmp = ypos_tmp + depth/2;
 
-    % take all mux inputs from single input
-    if n_inputs == 1, 
-      for index = 1:len, add_line(blk, ['expand0/',num2str(index)], ['mux0/',num2str(index+1)]);
-      end %for
-    %or take a mux input from each input
-    else, 
-      for in_index = 0:n_inputs-1, 
-        add_line(blk, ['expand', num2str(in_index), '/', num2str(n+1)], ['mux',num2str(n), '/', num2str(in_index+2)])
-      end
-    end %if
-    ypos_tmp = ypos_tmp + depth/2 + yinc;
-  end %for n_muxes
+      reuse_block(blk, ['mux', num2str(n)], 'xbsIndex_r4/Mux', ...
+        'inputs', num2str(inputs), 'latency', num2str(mux_latency), ...
+        'Position', [xpos-mux_w/2 ypos_tmp-depth/2 xpos+mux_w/2 ypos_tmp+depth/2]);
+
+      add_line(blk, ['sel_expand/', num2str(n+1)], ['mux', num2str(n), '/1']);
+
+      % take all mux inputs from single input
+      if n_inputs == 1,
+        for index = 1:len, add_line(blk, ['expand0/',num2str(index)], ['mux0/',num2str(index+1)]);
+        end %for
+      %or take a mux input from each input
+      else,
+        for in_index = 0:n_inputs-1,
+          add_line(blk, ['expand', num2str(in_index), '/', num2str(n+1)], ['mux',num2str(n), '/', num2str(in_index+2)])
+        end
+      end %if
+      ypos_tmp = ypos_tmp + depth/2 + yinc;
+    end %for n_muxes
+  end
   
   if strcmp(misc, 'on'),
     ypos_tmp = ypos + (yinc + (n_muxes*muxi_d)) + max(n_muxes, n_inputs)*(depth + yinc) + del_d/2;
@@ -196,9 +241,13 @@ function bus_mux_init(blk, varargin)
     'inputNum', num2str(n_muxes), ...
     'Position', [xpos-bus_create_w/2 ypos_tmp-(n_muxes*muxi_d)/2 xpos+bus_create_w/2 ypos_tmp+(n_muxes*muxi_d)/2]);
 
-  for n = 0:n_muxes-1,
-    add_line(blk, ['mux', num2str(n), '/1'], ['d_bussify/', num2str(n+1)])
-  end %for
+  if inputs == 1,
+    add_line(blk, single_field_src, 'd_bussify/1');
+  else
+    for n = 0:n_muxes-1,
+      add_line(blk, ['mux', num2str(n), '/1'], ['d_bussify/', num2str(n+1)])
+    end %for
+  end
  
   xpos = xpos + xinc + bus_create_w/2;
 
