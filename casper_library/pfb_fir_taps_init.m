@@ -239,25 +239,12 @@ function pfb_fir_taps_init(blk, varargin)
   else
     reuse_block(blk, 'sync_delay', delay_type, ...
       'DelayLen', num2str((2^(pfb_size-n_inputs))*(n_taps-1)), 'Position', [240 13 290 82]);
-    % The saved counter loads even when disabled. Match sync_delay_init's
-    % accepted input and keep the single-tap (zero delay) bypass above.
-    sync_input = qualify(blk, 'sync_load', 'sync/1', enable, 5);
-    add_line(blk, sync_input, 'sync_delay/1');
+    add_line(blk, 'sync/1', 'sync_delay/1');
     sync_source = 'sync_delay/1';
     if ~isempty(enable)
       add_line(blk, enable, 'sync_delay/2');
-      % The saved block holds count==1, while sync_delay_init strobes once.
-      % Remember either indication until the next accepted history sample.
-      % Reset on that same edge so a held indication cannot be counted twice.
-      reuse_block(blk, 'sync_due', 'xbsIndex_r4/Logical', ...
-        'logical_function', 'OR', 'inputs', '2', 'latency', '0', 'Position', [315 15 345 45]);
-      reuse_block(blk, 'sync_pending', 'xbsIndex_r4/Delay', ...
-        'latency', '1', 'rst', 'on', 'en', 'off', 'Position', [315 65 345 95]);
-      add_line(blk, sync_source, 'sync_due/1');
-      add_line(blk, 'sync_pending/1', 'sync_due/2');
-      add_line(blk, 'sync_due/1', 'sync_pending/1');
-      add_line(blk, enable, 'sync_pending/2');
-      sync_source = 'sync_due/1';
+      % sync_delay_en holds count==1 across disabled clocks; gate with en so
+      % dsync0 records only the single resumed enabled beat.
       sync_source = qualify(blk, 'accepted_sync', sync_source, enable, 40);
     end
     add_line(blk, sync_source, 'dsync0/1');

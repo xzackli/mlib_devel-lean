@@ -160,12 +160,25 @@ function test_pfb_redraw()
     if count == 2
       assert(strcmp(get_param([tap,'/tap_split'], 'outputWidth'), '22'));
       assert(strcmp(get_param([tap,'/bus_adder_tree'], 'bin_pts'), '20'));
+      for stale = {'sync_load', 'sync_due', 'sync_pending'}
+        assert(getSimulinkBlockHandle([tap,'/',stale{1}]) == -1);
+      end
+      check_wire(tap, 'sync', 1, 'sync_delay', 1);
+      check_wire(tap, 'en', 1, 'sync_delay', 2);
+      check_wire(tap, 'sync_delay', 1, 'accepted_sync', 1);
+      check_wire(tap, 'en', 1, 'accepted_sync', 2);
+      check_wire(tap, 'accepted_sync', 1, 'dsync0', 1);
+      check_wire(tap, 'sync', 1, 'counter', 1);
+      check_wire(tap, 'en', 1, 'counter', 2);
     end
   end
   % Five history taps with four 16-bit components need a 320-bit RAM word.
   pfb_fir_taps_init(tap, 'n_inputs', uint8(0), 'pfb_size', uint8(3), 'n_streams', uint8(2), ...
       'n_taps', uint8(6), 'n_bits_data', uint8(16), 'complex', 'on', 'async', 'off');
   assert(strcmp(get_param([tap,'/unused_ram_din'], 'n_bits'), '320'));
+  assert(getSimulinkBlockHandle([tap,'/accepted_sync']) == -1);
+  check_wire(tap, 'sync', 1, 'sync_delay', 1);
+  check_wire(tap, 'sync_delay', 1, 'dsync0', 1);
   collision = [root,'/data_bits'];
   add_block('casper_library_pfbs/pfb_fir_taps', collision, 'n_taps', '1', 'async', 'off');
   add_block('built-in/Inport', [root,'/drive']);
@@ -500,6 +513,27 @@ function check_products()
   record(root, 'gap/2', 'gap_product');
   record(root, 'gap/3', 'gap_dv');
 
+  % Idle-cycle sync (sync=1 while en=0 at clock 1 after phase advances to 1)
+  % must load sync_delay_en and reset counter in lockstep, surviving a stall
+  % at clock 3 when Counter==1.
+  idle_valid = ismember(time, [0 2 4 5]);
+  stimulus(root, 'idle_valid', time, idle_valid, 1, true);
+  stimulus(root, 'idle_sync', time, time == 1, 1, true);
+  stimulus(root, 'idle_data', time, 64*double(time == 2), 8, false);
+  stimulus(root, 'idle_coeff', time, 64*ones(size(time)), 16, false);
+  add_block('casper_library_pfbs/pfb_fir_taps', [root,'/idle'], ...
+            'pfb_size', '1', 'n_inputs', '0', 'n_streams', '1', 'n_taps', '2', ...
+            'complex', 'off', 'floating_point', 'off', 'async', 'on', ...
+            'n_bits_data', '8', 'n_bits_coeff', '8', 'bin_pt_coeff', '7', ...
+            'bram_latency', '1', 'fan_latency', '1', 'mult_latency', '2', 'add_latency', '1');
+  add_line(root, 'idle_sync/1', 'idle/1');
+  add_line(root, 'idle_data/1', 'idle/2');
+  add_line(root, 'idle_coeff/1', 'idle/3');
+  add_line(root, 'idle_valid/1', 'idle/4');
+  record(root, 'idle/1', 'idle_marker');
+  record(root, 'idle/2', 'idle_product');
+  record(root, 'idle/3', 'idle_dv');
+
   result = sim(root, 'StopTime', '35', 'ReturnWorkspaceOutputs', 'on');
   % Two history, two multiply and two reduction clocks.
   fabric = 2 + 2 + 2;
@@ -509,6 +543,13 @@ function check_products()
   assert(isequal(time(dv), time(valid)+fabric));
   assert(isequal(marker, time == 3+fabric) && all(dv(marker)));
   assert(isequal(time(dv & products ~= 0), time(marker)));
+  idle_fabric = 2 + 2 + 1;
+  idle_dv = logical(result.get('idle_dv'));
+  idle_marker = logical(result.get('idle_marker'));
+  idle_products = double(result.get('idle_product'));
+  assert(isequal(time(idle_dv), time(idle_valid)+idle_fabric));
+  assert(isequal(idle_marker, time == 4+idle_fabric) && all(idle_dv(idle_marker)));
+  assert(isequal(time(idle_dv & idle_products ~= 0), 5+idle_fabric));
   assert(isequal(double(result.get('scalar_product')), 6*double(time == 10)));
   assert(isequal(logical(result.get('scalar_misc')), time == 10));
   assert(isequal(logical(result.get('ties_misc')), time == 10));
