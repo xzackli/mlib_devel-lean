@@ -116,6 +116,8 @@ reuse_block(blk, 'convert', 'xbsIndex_r4/Convert', ...
 add_line(blk, 'din/1', 'convert/1');
 add_line(blk, 'convert/1', 'dout/1');
 
+% Signed-input detector. The high field must be a sign extension.
+% bus_convert handles unsigned inputs before dispatching to this block.
 shift = double(binary_point_o) - double(binary_point_i);
 wb_lost = double(bit_width_i) - double(bit_width_o) + shift;
 of_source = 'din/1';
