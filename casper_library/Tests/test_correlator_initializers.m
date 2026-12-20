@@ -26,12 +26,40 @@ for antennas = [6 8]
     assert_connected(xeng, 'xeng_descramble', 'acc');
 end
 
-% Read ownership is independent of packing. The six-antenna 42-clock
-% schedule and the four-antenna 80-clock schedule are both exact fits.
-xeng_init(xeng, 'n_ants', 6, 'acc_len', 7, 'demux_factor', 2);
+% Read ownership and ship_el_del >= 0 (acc_len >= num_taps * demux_factor).
+xeng_init(xeng, 'n_ants', 6, 'acc_len', 8, 'demux_factor', 2);
 assert_connected(xeng, 'xeng_descramble', 'acc');
-xeng_init(xeng, 'n_ants', 4, 'acc_len', 20, 'demux_factor', 8);
+good = snapshot(xeng);
+expect_failure(@() xeng_init(xeng, 'n_ants', 6, 'acc_len', 7, 'demux_factor', 2), 'casper:xengDescrambleOutputSpace');
+assert(isequal(snapshot(xeng), good));
+xeng_init(xeng, 'n_ants', 4, 'acc_len', 24, 'demux_factor', 8);
 assert_connected(xeng, 'xeng_descramble_4ant', 'acc');
+good = snapshot(xeng);
+expect_failure(@() xeng_init(xeng, 'n_ants', 4, 'acc_len', 20, 'demux_factor', 8), 'casper:xengDescrambleOutputSpace');
+assert(isequal(snapshot(xeng), good));
+% The tap bus and both x_cast masks must agree across the log2 boundary.
+for antennas = [4 6]
+    child = 'xeng_descramble';
+    if antennas == 4, child = 'xeng_descramble_4ant'; end
+    for len = [8 9 128]
+        xeng_init(xeng, 'n_ants', antennas, 'n_bits', 4, 'acc_len', len, 'demux_factor', 1);
+        width = 9 + ceil(log2(len));
+        assert_double_parameter([xeng '/Constant'], 'n_bits', 8 * width);
+        assert_double_parameter([xeng '/' child '/x_cast'], 'n_bits_in', width);
+    end
+end
+
+% Exercise the standalone dual-pol mask, including integer input data.
+dual = [model '/dual_point'];
+add_block('casper_library_correlator/dual_pol_cmac', dual);
+for point = [0 2 3]
+    set_param(dual, 'n_bits_in', '4', 'bin_pt_in', num2str(point));
+    get_param(dual, 'MaskWSVariables');
+    for name = {'cmac', 'cmac1', 'cmac2', 'cmac3'}
+        assert_double_parameter([dual '/' name{1}], 'bin_pt_a', point);
+        assert_double_parameter([dual '/' name{1}], 'bin_pt_b', point);
+    end
+end
 xeng_init(xeng, 'n_ants', 4, 'acc_len', 22, 'demux_factor', 2);
 good = snapshot(xeng);
 expect_failure(@() xeng_init(xeng, 'n_ants', 4, 'acc_len', 22, 'demux_factor', 4), 'wide address 9');
