@@ -56,7 +56,7 @@ defaults = {'PFBSize', 5, 'TotalTaps', 2, ...
     'bram_latency', 2, 'fan_latency', 1, ...
     'quantization', 'Round  (unbiased: +/- Inf)', ...
     'fwidth', 1, 'mult_spec', [2 2], ...
-    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 4};
+    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 5};
 
 TotalTaps = double(get_var('TotalTaps', 'defaults', defaults, varargin{:}));
 WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
@@ -112,18 +112,11 @@ if strcmp(MakeBiplex, 'on'),
     end
 end
 
-% Compute the maximum gain through all of the 2^PFBSize sub-filters.  This is
-% used to determine how much bit growth is really needed.  The maximum gain of
-% each filter is the sum of the absolute values of its coefficients.  The
-% maximum of these gains sets the upper bound on bit growth through the
-% pfb_fir.  The products, partial sums, and final sum throughout the pfb_fir
-% (including the adder tree) need not accomodate any more bit growth than the
-% absolute maximum gain requires, provided that any "overflow" is ignored (i.e.
-% set to "Wrap").  This works thanks to the wonders of modulo math.  Note that
-% the "gain" for typical signals will be different (less) than the absolute
-% maximum gain of each filter.  For Gaussian noise, the gain of a filter is the
-% square root of the sum of the squares of the coefficients (aka
-% root-sum-squares or RSS).
+% Estimate the headroom needed for the largest sub-filter gain (the sum
+% of absolute coefficients). The internal adder tree uses modular arithmetic.
+% Saturate the final converter because coefficient quantization or rounding
+% after scaling can still reach +1.0. For Gaussian noise the gain is the
+% root-sum-square of the coefficients.
 
 % Get all coefficients of the pfb_fir in one vector (by passing -1 for a)
 all_coeffs = pfb_coeff_gen_calc(PFBSize, TotalTaps, WindowType, n_inputs, 0, fwidth, -1, false);
@@ -255,7 +248,7 @@ for p=1:pols,
                 reuse_block(blk, cast_name, 'xbsIndex_r4/Convert', ...
                     'arith_type', 'Signed  (2''s comp)', 'n_bits', tostring(BitWidthOut), ...
                     'bin_pt', tostring(BitWidthOut-1), 'quantization', conv_quant, ...
-                    'overflow', 'Wrap', 'latency', tostring(add_latency), 'pipeline', 'on', ...
+                    'overflow', 'Saturate', 'latency', tostring(add_latency), 'pipeline', 'on', ...
                     'Position', [495 ypos 535 ypos+18]);
                 add_line(blk, [split_name,'/',suffix], [mult_name,'/1']);
                 add_line(blk, [coeff_name,'/1'], [mult_name,'/2']);
@@ -337,11 +330,11 @@ for p=1:pols,
                     % non-fractional bits, so we must scale by 2^(-bit_growth).
                     set_param(sprintf('%s/scale%d', pfb_add_tree, k), ...
                         'scale_factor', tostring(-bit_growth));
-                    % Because we have handled bit growth for maximum gain,
-                    % there can be no overflow so the convert blocks can be set
-                    % to "Wrap" to avoid unnecessary logic.
+                    % Post-scale rounding or quantized coefficient gain can
+                    % reach +1.0, so saturate the final output converter to
+                    % prevent sign-inverting wrap.
                     set_param(sprintf('%s/convert%d', pfb_add_tree, k), ...
-                        'overflow', 'Wrap', 'quantization', conv_quant);
+                        'overflow', 'Saturate', 'quantization', conv_quant);
                 end
                 if t==2
                     prev_blk_name = ['pol',num2str(p),'_in',num2str(n),'_first_tap'];

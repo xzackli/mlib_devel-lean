@@ -51,7 +51,7 @@ function pfb_fir_taps_init(blk, varargin)
   
   check_mask_type(blk, 'pfb_fir_taps');
 
-  state_args = {'defaults', defaults, 'draw_version', 5, 'drawing_version', 3, varargin{:}};
+  state_args = {'defaults', defaults, 'draw_version', 6, 'drawing_version', 3, varargin{:}};
   if same_state(blk, state_args{:}), return, end
   munge_block(blk, varargin{:});
 
@@ -237,15 +237,35 @@ function pfb_fir_taps_init(blk, varargin)
   if n_taps == 1
     add_line(blk, 'sync/1', 'dsync0/1');
   else
-    reuse_block(blk, 'sync_delay', delay_type, ...
-      'DelayLen', num2str((2^(pfb_size-n_inputs))*(n_taps-1)), 'Position', [240 13 290 82]);
-    add_line(blk, 'sync/1', 'sync_delay/1');
-    sync_source = 'sync_delay/1';
-    if ~isempty(enable)
-      add_line(blk, enable, 'sync_delay/2');
-      % sync_delay_en holds count==1 across disabled clocks; gate with en so
-      % dsync0 records only the single resumed enabled beat.
-      sync_source = qualify(blk, 'accepted_sync', sync_source, enable, 40);
+    sync_source = 'sync/1';
+    % Each counter can expire and reload on the same spectrum boundary.
+    % Only the first stage sees raw sync, just like the phase counter.
+    stage_delay = num2str(phase_count);
+    for stage = 1:n_taps-1
+      stage_name = ['sync_delay', num2str(stage)];
+      % Keep the cascade between the enable and history rows. Wrap very
+      % long chains to the right of the datapath within Simulink coordinates.
+      x_stage = 240 + 155*mod(stage-1, 180);
+      y_stage = 135 + 85*floor((stage-1)/180);
+      if stage > 180
+        x_stage = x_stage + 920;
+      end
+      reuse_block(blk, stage_name, delay_type, ...
+        'DelayLen', stage_delay, 'Position', [x_stage y_stage x_stage+55 y_stage+50]);
+      add_line(blk, sync_source, [stage_name, '/1']);
+      sync_source = [stage_name, '/1'];
+      if ~isempty(enable)
+        add_line(blk, enable, [stage_name, '/2']);
+        % sync_delay_en holds count==1 across disabled clocks and reloads even
+        % when en==0; gate every stage output with en so downstream stages and
+        % dsync0 observe only the single enabled due beat.
+        if stage == n_taps-1
+          qual_name = 'accepted_sync';
+        else
+          qual_name = ['accepted_sync', num2str(stage)];
+        end
+        sync_source = qualify(blk, qual_name, sync_source, enable, y_stage+8, x_stage+90);
+      end
     end
     add_line(blk, sync_source, 'dsync0/1');
   end
@@ -575,11 +595,12 @@ function out = phase_matches(blk, name, phase, other, y)
   out = [name,'/1'];
 end
 
-function out = qualify(blk, name, signal, enable, y)
+function out = qualify(blk, name, signal, enable, y, x)
+  if nargin < 6, x = 635; end
   out = signal;
   if ~isempty(enable)
     reuse_block(blk, name, 'xbsIndex_r4/Logical', ...
-      'logical_function', 'AND', 'inputs', '2', 'latency', '0', 'Position', [635 y 665 y+34]);
+      'logical_function', 'AND', 'inputs', '2', 'latency', '0', 'Position', [x y x+30 y+34]);
     add_line(blk, signal, [name,'/1']);
     add_line(blk, enable, [name,'/2']);
     out = [name,'/1'];

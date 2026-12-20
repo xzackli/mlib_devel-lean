@@ -63,7 +63,7 @@ function pfb_fir_generic_init(blk, varargin)
   end
   fwidth = double(get_var('fwidth', 'defaults', defaults, varargin{:}));
   fwidth_text = sprintf('%.17g', fwidth);
-  state_args = {'defaults', defaults, 'fwidth_text', fwidth_text, 'draw_version', 4, 'drawing_version', 1, varargin{:}};
+  state_args = {'defaults', defaults, 'fwidth_text', fwidth_text, 'draw_version', 5, 'drawing_version', 1, varargin{:}};
   WindowType = get_var('WindowType', 'defaults', defaults, varargin{:});
   custom_window = TotalTaps > 0 && strcmp(WindowType, 'userwindow');
   if ~custom_window && same_state(blk, state_args{:}), return, end
@@ -144,10 +144,10 @@ function pfb_fir_generic_init(blk, varargin)
   % used to determine how much bit growth is really needed.  The maximum gain of
   % each filter is the sum of the absolute values of its coefficients.  The
   % maximum of these gains sets the upper bound on bit growth through the
-  % pfb_fir.  The products, partial sums, and final sum throughout the pfb_fir
-  % (including the adder tree) need not accomodate any more bit growth than the
-  % absolute maximum gain requires, provided that any "overflow" is ignored (i.e.
-  % set to "Wrap").  This works thanks to the wonders of modulo math.  Note that
+  % pfb_fir.  The products, partial sums, and final sum inside the pfb_fir
+  % adder tree accommodate the full tap bit growth in two's-complement math,
+  % while the final bus_convert uses "Saturate" ('1') because post-scale
+  % rounding or quantized coefficient gain can reach +1.0.  Note that
   % the "gain" for typical signals will be different (less) than the absolute
   % maximum gain of each filter.  For Gaussian noise, the gain of a filter is the
   % square root of the sum of the squares of the coefficients (aka
@@ -348,7 +348,7 @@ function pfb_fir_generic_init(blk, varargin)
               'n_bits_in', mat2str(repmat(BitWidthIn+CoeffBitWidth+ceil(log2(TotalTaps)), 1, n_outputs_total)), ...
               'bin_pt_in', num2str(BitWidthIn-1+CoeffBitWidth-1+bit_growth), ...
               'n_bits_out', num2str(BitWidthOut), 'bin_pt_out', num2str(BitWidthOut-1), ...
-              'quantization', num2str(quant), 'overflow', '0', ...\
+              'quantization', num2str(quant), 'overflow', '1', ...
               'csp_latency', num2str(conv_latency), 'of', 'off', 'misc', 'off', ...
               'Position', [920 101 960 129]);
       add_line(blk, 'bus_scale/1', 'bus_convert/1');
