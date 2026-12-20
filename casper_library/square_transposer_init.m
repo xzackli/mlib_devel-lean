@@ -36,6 +36,7 @@ function square_transposer_init(blk, varargin)
 defaults = { ...
   'n_inputs', 1, ...
   'async', 'on', ...
+  'draw_version', 1, ...
 };
 if same_state(blk, 'defaults', defaults, varargin{:}), return, end
 check_mask_type(blk, 'square_transposer');
@@ -61,7 +62,7 @@ end
 
 % Add ports
 reuse_block(blk, 'sync', 'built-in/inport', 'Position', [15 103 45 117], 'Port', '1');
-reuse_block(blk, 'sync_out', 'built-in/outport', 'Position', [415 58 445 72], 'Port', '1');
+reuse_block(blk, 'sync_out', 'built-in/outport', 'Position', [455 58 485 72], 'Port', '1');
 
 if strcmp(async, 'on'),
   reuse_block(blk, 'en', 'built-in/inport', 'Port', num2str(2+2^n_inputs), ...
@@ -81,15 +82,12 @@ end
 reuse_block(blk, 'counter', 'xbsIndex_r4/Counter', ...
     'Position', [180 44 220 76], 'cnt_type', 'Free Running', 'n_bits', 'n_inputs', ...
     'arith_type', 'Unsigned', 'rst', 'on', 'en', async, 'operation', 'Down');
-add_line(blk, 'sync/1', 'counter/1');
 
 reuse_block(blk, 'dsync', 'casper_library_delays/delay_slr', ...
     'DelayLen', num2str(2^n_inputs - 1), 'async', async, 'Position', [370 52 400 78]);
-add_line(blk, 'dsync/1', 'sync_out/1');
 
 reuse_block(blk, 'barrel_switcher', 'casper_library_reorder/barrel_switcher', ...
     'async', async, 'n_inputs', num2str(n_inputs), 'Position', [245 22 305 22+(2^n_inputs+2)*ytick]);
-add_line(blk, 'sync/1', 'barrel_switcher/2');
 add_line(blk, 'counter/1', 'barrel_switcher/1');
 add_line(blk, 'barrel_switcher/1', 'dsync/1');
 
@@ -122,10 +120,27 @@ for q=0:2^n_inputs-1,
 end
 
 if strcmp(async, 'on'),
+  reuse_block(blk, 'sync_en', 'xbsIndex_r4/Logical', ...
+      'logical_function', 'AND', 'inputs', '2', 'latency', '0', ...
+      'Position', [115 44 145 76]);
+  add_line(blk, 'sync/1', 'sync_en/1');
+  add_line(blk, 'en/1', 'sync_en/2');
+  add_line(blk, 'sync_en/1', 'counter/1');
+  add_line(blk, 'sync_en/1', 'barrel_switcher/2');
   add_line(blk, 'en/1', 'counter/2');
   add_line(blk, 'en/1', ['barrel_switcher/',num2str(2^n_inputs+3)]);
   add_line(blk, ['barrel_switcher/',num2str(2^n_inputs+2)], 'dvalid/1');
   add_line(blk, ['barrel_switcher/',num2str(2^n_inputs+2)], 'dsync/2');
+  reuse_block(blk, 'sync_valid', 'xbsIndex_r4/Logical', ...
+      'logical_function', 'AND', 'inputs', '2', 'latency', '0', ...
+      'Position', [410 50 440 80]);
+  add_line(blk, 'dsync/1', 'sync_valid/1');
+  add_line(blk, ['barrel_switcher/',num2str(2^n_inputs+2)], 'sync_valid/2');
+  add_line(blk, 'sync_valid/1', 'sync_out/1');
+else,
+  add_line(blk, 'sync/1', 'counter/1');
+  add_line(blk, 'sync/1', 'barrel_switcher/2');
+  add_line(blk, 'dsync/1', 'sync_out/1');
 end
 
 clean_blocks(blk);
