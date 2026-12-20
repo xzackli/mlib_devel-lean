@@ -92,7 +92,7 @@ end
 
 munge_block(blk, varargin{:});
 % Version the drawing key for both same_state and save_state.
-varargin = {'snapshot_init_version', 1, varargin{:}};
+varargin = {'snapshot_init_version', 2, varargin{:}};
 if (same_state(blk, 'defaults', defaults, varargin{:})) && (redraw == false)
     return
 end
@@ -314,7 +314,15 @@ if circular_capture == 1
     add_line(blk, [src,'/5'], 'stop_gen/5'); % stop
     add_line(blk, [src,'/6'], 'stop_gen/6'); % init
 
-    add_line(blk, 'ctrl_combine/1', 'stop_gen/7'); % control reg
+    if offset
+        reuse_block(blk, 'ctrl_delay', 'xbsIndex_r4/Delay', ...
+            'latency', '5', 'reg_retiming', 'on', ...
+            'Position', [585 375 620 395]);
+        add_line(blk, 'ctrl_combine/1', 'ctrl_delay/1');
+        add_line(blk, 'ctrl_delay/1', 'stop_gen/7'); % aligned control reg
+    else
+        add_line(blk, 'ctrl_combine/1', 'stop_gen/7'); % control reg
+    end
 
     % tr_en_cnt register 
     reuse_block(blk, 'tr_en_cnt', 'xps_library/Memory/software_register', ...

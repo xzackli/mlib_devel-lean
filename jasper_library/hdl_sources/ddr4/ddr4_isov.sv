@@ -1,8 +1,10 @@
 `default_nettype none
 
-// TODO consider not requiring the user to left shift the addr and take care of that internally here
+// user_addr indexes 64-byte (512-bit) UI bursts and is shifted left by ADDR_LSB_SHIFT=3
+// into 8-byte MIG column addresses (c0_ddr4_app_addr[29:0]): user_addr[25:0] addresses
+// 4 GiB (RFSoC 4x2 physical PL DDR4) and user_addr[26:0] addresses the 8 GiB 30-bit MIG space.
 module ddr4_isov #(
-  parameter DDR_ADDR_WID=32, // must be <32 and a multiple of 8. The actual width is 30
+  parameter DDR_ADDR_WID=32, // AXI TDEST container width (multiple of 8); valid burst user_addr <= 27 bits
   parameter DDR_DATA_WID=512,
   parameter TX_FIFO_DEPTH=256,
   parameter RX_FIFO_DEPTH=256,
@@ -64,8 +66,10 @@ logic [DDR_DATA_WID-1:0] app_rd_data;
 logic app_rd_valid;
 logic app_rd_end;
 
-// cdc wire for ddr side read fifo's ready
+// cdc and backpressure wires for ddr side read fifo readiness
 logic rd_fifo_ready;
+logic rx_fifo_prog_full;
+logic rx_can_accept_read;
 
 // cmd fifo pop signal
 logic cmd_fifo_tvalid;
@@ -73,6 +77,14 @@ logic cmd_fifo_tready;
 logic [DDR_ADDR_WID-1:0] cmd_fifo_tdest;
 
 localparam int ADDR_LSB_SHIFT = 3;
+// 64-bit BL8, 4:1 UI: exactly one 512-bit beat per read. Do not infer
+// queue capacity from CAS latency. Limit outstanding reads in this wrapper.
+// At depth 256: prog_full at 188, at most 64 returns, four spare entries
+// for write-side flag latency/FWFT bookkeeping. Scale down for smaller FIFOs.
+localparam int MAX_READS = RX_FIFO_DEPTH / 4;
+localparam int RX_PROG_FULL_THRESH = RX_FIFO_DEPTH - MAX_READS - 4;
+localparam int CREDIT_BITS = $clog2(MAX_READS + 1);
+logic [CREDIT_BITS-1:0] reads_pending;
 localparam [2:0] WRITE_CMD = 3'b000;
 localparam [2:0] READ_CMD  = 3'b001;
 
@@ -94,12 +106,27 @@ assign mig_accept_write = mig_ui_ready
                         & app_rdy
                         & app_wr_rdy;
 
+// Only accepted commands allocate credit. Returning data cannot be stalled.
+always_ff @(posedge ddr4_ui_clk) begin
+  if (ddr4_ui_sync_rst)
+    reads_pending <= '0;
+  else case ({mig_accept_read, app_rd_valid})
+    2'b10: reads_pending <= reads_pending + 1'b1;
+    2'b01: reads_pending <= reads_pending - 1'b1;
+    default: reads_pending <= reads_pending;
+  endcase
+end
+
+assign rx_can_accept_read = rd_fifo_ready & ~rx_fifo_prog_full
+                          & (reads_pending < CREDIT_BITS'(MAX_READS));
+
 // Accept a read only when command channel can take it
-// AND the rx FIFO can currently accept returned data.
+// AND the rx FIFO has room (including in-flight read headroom) for returned data.
 assign mig_accept_read  = mig_ui_ready
                         & cmd_fifo_tvalid
                         & cmd_is_read
-                        & app_rdy;
+                        & app_rdy
+                        & rx_can_accept_read;
 
 assign mig_accept = mig_accept_write | mig_accept_read;
 
@@ -185,7 +212,7 @@ xpm_fifo_axis #(
    .FIFO_MEMORY_TYPE("auto"),
    .PACKET_FIFO("false"),
    .PROG_EMPTY_THRESH(10),
-   .PROG_FULL_THRESH(10),
+   .PROG_FULL_THRESH(RX_PROG_FULL_THRESH),
    .RD_DATA_COUNT_WIDTH(1),
    .RELATED_CLOCKS(0),
    .SIM_ASSERT_CHK(0),
@@ -193,7 +220,7 @@ xpm_fifo_axis #(
    .TDEST_WIDTH(1),
    .TID_WIDTH(1),
    .TUSER_WIDTH(1),
-   .USE_ADV_FEATURES("1000"),
+   .USE_ADV_FEATURES("1002"),
    .WR_DATA_COUNT_WIDTH(1)
 )
 rx_fifo_axis (
@@ -203,8 +230,7 @@ rx_fifo_axis (
   .s_axis_tdata(app_rd_data),
   .s_axis_tvalid(app_rd_valid),
   .s_axis_tlast(app_rd_end),
-  .s_axis_tready(rd_fifo_ready),  // (output to simulink) rx fifo not full, if this goes to zero need to stop reads
-                                  // fifo is full and must assume data was dropped and reads need to be reissued.
+  .s_axis_tready(rd_fifo_ready),
   // simulink side
   .m_aclk(user_clk),
   .m_axis_tdata(user_rd_tdata),
@@ -218,7 +244,7 @@ rx_fifo_axis (
     .almost_empty_axis(),
     .almost_full_axis(),
     .prog_empty_axis(),
-    .prog_full_axis(),
+    .prog_full_axis(rx_fifo_prog_full),
       // unused
       .s_axis_tdest(1'b0),
       .s_axis_tid(1'b0),
@@ -240,7 +266,7 @@ ddr4_core  ddr4_inst (
   .c0_ddr4_app_en(app_en),
   .c0_ddr4_app_cmd(app_cmd),
   .c0_ddr4_app_rdy(app_rdy),
-  .c0_ddr4_app_addr(app_addr),
+  .c0_ddr4_app_addr(app_addr[29:0]),
 
   .c0_ddr4_app_wdf_data(app_wr_data),
   .c0_ddr4_app_wdf_wren(app_wr_en),
@@ -289,6 +315,14 @@ xpm_cdc_single #(
   .src_in(rd_fifo_ready)
 );
 
+// synthesis translate_off
+always @(posedge user_clk)
+  if (!sys_rst && user_valid && user_cmd_ready && |user_addr[DDR_ADDR_WID-1:27])
+    $error("DDR4 burst address exceeds 27 bits");
+always @(posedge ddr4_ui_clk)
+  if (!ddr4_ui_sync_rst && app_rd_valid && (!rd_fifo_ready || !app_rd_end || reads_pending == 0))
+    $error("Unexpected or unbuffered DDR4 BL8 response");
+// synthesis translate_on
 endmodule : ddr4_isov
 
 
