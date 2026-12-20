@@ -61,7 +61,7 @@ defaults = {'PFBSize', 5, 'TotalTaps', 2, ...
     'fwidth', 1, 'mult_spec', [2 2], ...
     'adder_folding', 'on', 'adder_imp', 'Fabric', ...
     'n_pol_blocks', 1, ...
-    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 3};
+    'coeffs_share', 'off', 'coeffs_fold', 'off', 'block_version', 4};
 
 check_mask_type(blk, 'pfb_fir_real');
 % The shipped mask callback omits this evaluated edit.
@@ -143,17 +143,11 @@ if strcmp(MakeBiplex, 'on'),
     end
 end
 
-% Compute the maximum gain through all of the 2^PFBSize sub-filters.  This is
-% used to determine how much bit growth is really needed.  The gain of each
-% filter is the sum of the absolute values of its coefficients.  The maximum of
-% these gains sets the upper bound on bit growth through the pfb_fir.  The
-% products, partial sums, and final sum throughout the pfb_fir (including the
-% adder tree) need not accomodate any more bit growth than the absolute maximum
-% gain requires, provided that any "overflow" is ignored (i.e. set to "Wrap").
-% This works thanks to the wonders of modulo math.  Note that the "gain" for
-% typical signals will be different (less) than the absolute maximum gain of
-% each filter.  For Gaussian noise, the gain of a filter is the square root of
-% the sum of the squares of the coefficients (aka root-sum-squares or RSS).
+% Estimate the headroom needed for the largest sub-filter gain (the sum
+% of absolute coefficients). The internal adder tree uses modular arithmetic.
+% Saturate the final converter because coefficient quantization or rounding
+% after scaling can still reach +1.0. For Gaussian noise the gain is the
+% root-sum-square of the coefficients.
 
 % Get all coefficients of the pfb_fir in one vector (by passing -1 for a)
 all_coeffs = pfb_coeff_gen_calc(PFBSize, TotalTaps, WindowType, n_inputs, 0, fwidth, -1, false);
@@ -347,7 +341,7 @@ for p=1:pols,
             'Position', [150*(TotalTaps+3) 50*(portnum+1)*TotalTaps-50 150*(TotalTaps+3)+30 50*(portnum+1)*TotalTaps-25]);
         reuse_block(blk, sprintf('convert_%d_%d', p, n), 'xbsIndex_r4/Convert', ...
             'arith_type', 'Signed  (2''s comp)', 'n_bits', tostring(BitWidthOut), ...
-            'bin_pt', tostring(BitWidthOut-1), 'quantization', conv_quant, 'overflow', 'Wrap', ...
+            'bin_pt', tostring(BitWidthOut-1), 'quantization', conv_quant, 'overflow', 'Saturate', ...
             'latency',tostring(conv_latency), 'pipeline', 'on', ...
             'Position', [150*(TotalTaps+3)+60 50*(portnum+1)*TotalTaps-50 150*(TotalTaps+3)+90 50*(portnum+1)*TotalTaps-25]);
     end

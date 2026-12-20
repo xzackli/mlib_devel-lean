@@ -19,7 +19,7 @@ defaults = { ...
   'bram_latency', 2, ...
   'bram_type', 'Dual Port', ...
   'async', 'off', ...
-  'block_version', 2};
+  'block_version', 3};
  
 check_mask_type(blk, 'delay_wideband_prog');
 
@@ -81,6 +81,10 @@ end
 
 % The single-port offset contributes L+1 bank clocks at zero command.
 % The barrel, when present, delays the already aligned data and sync together.
+% A dual-port bank accepts the inclusive quotient ceil(max_delay/N).
+% Its extra physical address bit covers this carry and leaves room for
+% the registered read even when ram_bits=1.
+address_bits = ram_bits + ~single_port;
 sync_latency = bram_latency + 1;
 latency = sync_latency + single_port;
 
@@ -106,7 +110,7 @@ add_line(blk, 'ld_delay/1', 'delay_reg/2', 'autorouting', 'on');
 reuse_block(blk, 'bram_rd_addrs', 'xbsIndex_r4/Slice', ...
   'Position', [420 282 450 308], ...
   'mode', 'Lower Bit Location + Width', ...
-  'nbits', num2str(ram_bits), ...
+  'nbits', num2str(address_bits), ...
   'bit0', num2str(n_inputs_bits), ...
   'base0', 'LSB of Input');
  
@@ -153,7 +157,13 @@ if single_port
 
   add_line(blk, 'delay_reg/1', 'mux_delay/3', 'autorouting', 'on');
 else
-  add_line(blk, 'delay_reg/1', 'bram_rd_addrs/1', 'autorouting', 'on');
+  % Extend before slicing so existing narrow external delay buses still fit.
+  reuse_block(blk, 'delay_word', 'xbsIndex_r4/Convert', ...
+    'arith_type', 'Unsigned', 'n_bits', num2str(address_bits + n_inputs_bits), ...
+    'bin_pt', '0', 'latency', '0', 'overflow', 'Wrap', 'quantization', 'Truncate', ...
+    'Position', [310 276 345 304]);
+  add_line(blk, 'delay_reg/1', 'delay_word/1');
+  add_line(blk, 'delay_word/1', 'bram_rd_addrs/1');
 end
 
 if n_inputs_bits > 0, 
@@ -178,7 +188,7 @@ if n_inputs_bits > 0,
 
   %delay shift value to match delay latency through delay brams
   reuse_block(blk, 'delay_sel', 'xbsIndex_r4/Delay', 'latency', sprintf('%.0f', latency), ...
-    'reg_retiming', 'on', 'Position', [705 152 745 178]);
+    'reg_retiming', 'on', 'en', async, 'Position', [705 152 745 178]);
   add_line(blk, 'shift_sel/1', 'delay_sel/1');
   add_line(blk, 'delay_sel/1', 'barrel_switcher/1');
 
@@ -191,8 +201,19 @@ if asynchronous
   reuse_block(blk, 'en_delay0', 'xbsIndex_r4/Delay', 'reg_retiming', 'on', ...
     'Position', [565 y+21 605 y+49], 'latency', '0');
   reuse_block(blk, 'en_delay1', 'xbsIndex_r4/Delay', ...
-    'Position', [705 y+21 745 y+49], 'latency', sprintf('%.0f', sync_latency), 'reg_retiming', 'on');
+    'Position', [705 y+21 745 y+49], 'latency', sprintf('%.0f', sync_latency), ...
+    'en', 'on', 'reg_retiming', 'on');
+  % Shift valid and rotation on the same accepted clocks as the banks.
+  % The barrel itself runs continuously, so suppress repeated stalled words.
   add_line(blk, 'en_delay0/1', 'en_delay1/1');
+  add_line(blk, 'en_delay0/1', 'en_delay1/2');
+  if n_inputs_bits > 0
+    add_line(blk, 'en_delay0/1', 'delay_sel/2');
+  end
+  reuse_block(blk, 'valid', 'xbsIndex_r4/Logical', 'logical_function', 'AND', ...
+    'inputs', '2', 'latency', '0', 'Position', [765 y+15 800 y+55]);
+  add_line(blk, 'en_delay1/1', 'valid/1');
+  add_line(blk, 'en_delay0/1', 'valid/2');
 end
 
 for n=0:n_inputs-1
@@ -258,7 +279,7 @@ for n=0:n_inputs-1
       reuse_block(blk, add_name, 'xbsIndex_r4/AddSub', ...
         'en', 'off', 'Position', [515 y+17 550 y+53], ...
         'mode', 'Addition', 'arith_type', 'Unsigned', ...
-        'n_bits', num2str(ram_bits), ...
+        'precision', 'User Defined', 'n_bits', num2str(address_bits), ...
         'bin_pt', '0', 'quantization', 'Truncate', ...
         'overflow', 'Wrap', 'latency', '0');
       add_line(blk, 'bram_rd_addrs/1', [add_name, '/1']);
@@ -278,10 +299,10 @@ if asynchronous
     'Position', [975 y+28 1005 y+42]);
   add_line(blk, 'en/1', 'en_delay0/1');
   if n_inputs_bits > 0
-    add_line(blk, 'en_delay1/1', ['barrel_switcher/', num2str(n_inputs+3)]);
+    add_line(blk, 'valid/1', ['barrel_switcher/', num2str(n_inputs+3)]);
     add_line(blk, ['barrel_switcher/', num2str(n_inputs+2)], 'dvalid/1');
   else
-    add_line(blk, 'en_delay1/1', 'dvalid/1');
+    add_line(blk, 'valid/1', 'dvalid/1');
   end
 end
 

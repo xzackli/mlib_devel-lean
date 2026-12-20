@@ -12,6 +12,21 @@ from math import floor
 from six import iteritems
 import re
 
+def _checkbox(value):
+  if isinstance(value, str):
+    return value.lower() in ('true', 'on', '1')
+  return bool(value)
+
+
+def _validate_mts(blk, base, enabled):
+  # Jasper tile lists are zero-based within each converter family.
+  master = _checkbox(blk.get(f't{base}_enable_mts', False))
+  if (master and 0 not in enabled) or (not master and any(
+      _checkbox(blk.get(f't{base + i}_enable_mts', False)) for i in enabled)):
+    raise ValueError(f"Tile {base} must be enabled with MTS on for multi-tile synchronization")
+  return master
+
+
 class rfdc(YellowBlock):
   # maps tile and adc attributes to vivado parameters
   adc_tile_attr_map = {
@@ -243,15 +258,18 @@ class rfdc(YellowBlock):
     # build tile and adc slice objects for IP instantiation and configuration
     # determine enabled adc tiles
     for tidx in self.adc_tiles:
-      if self.blk['Tile{:d}_enable'.format(tidx)]:
+      if _checkbox(self.blk['Tile{:d}_enable'.format(tidx)]):
         print("adding Tile {:d} to enabled ADC tiles".format(tidx))
         self.enabled_adc_tiles.append(tidx-224)
 
     # determine enabled dac tiles
     for tidx in self.dac_tiles:
-      if self.blk['Tile{:d}_enable'.format(tidx)]:
+      if _checkbox(self.blk['Tile{:d}_enable'.format(tidx)]):
         print("adding Tile {:d} to enabled DAC tiles".format(tidx))
         self.enabled_dac_tiles.append(tidx-228)
+
+    self.enable_mts_adc = _validate_mts(self.blk, 224, self.enabled_adc_tiles)
+    self.enable_mts_dac = _validate_mts(self.blk, 228, self.enabled_dac_tiles)
 
     # build adc tile objects
     for tidx in self.adc_tiles:
@@ -261,7 +279,8 @@ class rfdc(YellowBlock):
       for tile_attr, _ in iteritems(self.adc_tile_attr_map):
         tile_n_attr = 't{:d}_'.format(tidx) + tile_attr
         if tile_n_attr in self.blk:
-          setattr(t, tile_attr, self.blk[tile_n_attr])
+          value = self.blk[tile_n_attr]
+          setattr(t, tile_attr, _checkbox(value) if tile_attr == 'enable_mts' else value)
       if self.gen < 2:
         t.has_clk_src = self.rfdc_conf['tile{:d}'.format(tidx)]['has_adc_clk']
         t.clk_src     = self.rfdc_conf['tile{:d}'.format(tidx)]['adc_clk_src']
@@ -294,7 +313,8 @@ class rfdc(YellowBlock):
       for tile_attr, _ in iteritems(self.dac_tile_attr_map):
         tile_n_attr = 't{:d}_'.format(tidx) + tile_attr
         if tile_n_attr in self.blk:
-          setattr(t, tile_attr, self.blk[tile_n_attr])
+          value = self.blk[tile_n_attr]
+          setattr(t, tile_attr, _checkbox(value) if tile_attr == 'enable_mts' else value)
       if self.gen < 2 : # load clk source stuff from yaml, these aren't configurabe for gen 1 systems
         print("grabbing data from yaml, this is a gen 1 part")
         t.has_clk_src = self.rfdc_conf['tile{:d}'.format(tidx)]['has_dac_clk']
@@ -390,10 +410,6 @@ class rfdc(YellowBlock):
     self.requires.append('axil_clk')
     self.requires.append('axil_rst_n')
     self.requires.append('sysref_in')
-
-    # master adc tile is 224, master dac tile is 228, validation of mts configuration done in simulink mask
-    self.enable_mts_adc = self.blk['t224_enable_mts']
-    self.enable_mts_dac = self.blk['t228_enable_mts']
 
     if self.enable_mts_adc or self.enable_mts_dac:
       self.add_source('infrastructure/mts_pl_sysref_sync.sv')

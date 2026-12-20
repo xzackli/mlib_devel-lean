@@ -92,7 +92,12 @@ frame_clocks = n_ants * acc_len;
 num_validins = n_ants * num_taps;
 num_elements = n_ants * (n_ants + 1) / 2;
 output_words = demux_factor * num_elements;
-clocks_per_word = max(1, floor(frame_clocks / num_validins / demux_factor));
+ship_el_del = floor(frame_clocks / num_validins / demux_factor) - 1;
+if ship_el_del < 0
+    error('casper:xengDescrambleOutputSpace', ...
+        'Insufficient output space for this configuration. Try a lower demux setting. Else you need fewer antennas or longer xeng acc time.');
+end
+clocks_per_word = ship_el_del + 1;
 read_clocks = output_words * clocks_per_word;
 if read_clocks > frame_clocks
     error('casper:xengReadSchedule', ...

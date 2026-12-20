@@ -138,7 +138,8 @@ if same_state(blk, state{:}) && ...
     elseif block_parameters_match([blk '/delay_bram'], {'DelayLen', vec_len - ring_overhead}) && ...
             block_parameters_match([blk '/pulse_ext'], {'pulse_len', vec_len}) && ...
             (~strcmp(variant, 'addr_bram_vacc') || ...
-            block_parameters_match([blk '/Counter'], {'n_bits', nextpow2(vec_len)}))
+            block_parameters_match([blk '/Counter'], ...
+            {'cnt_type', 'Count Limited', 'cnt_to', vec_len - 1, 'n_bits', nextpow2(vec_len)}))
         return;
     end
 end
@@ -169,7 +170,8 @@ elseif vec_len_matches
     set_param([blk, '/delay_bram'], 'DelayLen', sprintf('double(vec_len) - %d', ring_overhead));
     set_param([blk, '/pulse_ext'], 'pulse_len', 'double(vec_len)');
     if strcmp(variant, 'addr_bram_vacc')
-        set_param([blk, '/Counter'], 'n_bits', 'nextpow2(double(vec_len))');
+        set_param([blk, '/Counter'], 'cnt_type', 'Count Limited', ...
+            'cnt_to', 'double(vec_len) - 1', 'n_bits', 'nextpow2(double(vec_len))');
     end
 else
     delay_len_expr = sprintf('%.0f', vec_len - ring_overhead);
@@ -179,7 +181,8 @@ else
     set_param([blk, '/delay_bram'], 'DelayLen', delay_len_expr);
     set_param([blk, '/pulse_ext'], 'pulse_len', vec_len_expr);
     if strcmp(variant, 'addr_bram_vacc')
-        set_param([blk, '/Counter'], 'n_bits', sprintf('%.0f', nextpow2(vec_len)));
+        set_param([blk, '/Counter'], 'cnt_type', 'Count Limited', ...
+            'cnt_to', sprintf('%.0f', vec_len - 1), 'n_bits', sprintf('%.0f', nextpow2(vec_len)));
     end
 end
 

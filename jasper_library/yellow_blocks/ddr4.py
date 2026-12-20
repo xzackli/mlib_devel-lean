@@ -27,11 +27,17 @@ class ddr4(YellowBlock):
             raise
 
         self.ddr_clk = 'ddr4_ui_clk'
-        # Address width is based on the available physical DDR4 capacity (e.g., 2GB or 4GB) and automatically determined
-        # by the MIG from the DDR4 "Memory Part" configuration. A 30 bit address corresponds to 8GB of memory. The RFSoC4x2
-        # only has 4GB of PL DDR, but it uses a "Memory Part" in the IP's configuration that is compatible for the 4x2 but
-        # results in an incorrect bitwidth for the platform.
+        # MIG UI c0_ddr4_app_addr[29:0] is 30 bits of 8-byte column addresses (8 GiB MIG space; RFSoC 4x2 populates 4 GiB).
+        # Because ddr4_isov shifts user_addr left by 3 (app_addr = cmd_fifo_tdest << 3) to index 64-byte (512-bit) UI bursts,
+        # valid non-aliasing burst user_addr values are <= 27 bits wide (user_addr[25:0] for 4 GiB on RFSoC 4x2; user_addr[26:0]
+        # for 8 GiB). The Simulink gateway port remains 30 bits wide for interface compatibility.
         self.addr_width = 30
+        # The mask carries a dynamic address, so check actual transactions in
+        # the wrapper simulation too. Optional metadata describes useful bits.
+        burst_bits = self.addr_width - 3
+        if 'user_addr_width' in self.blk and not any(
+                _matches_width(self.blk['user_addr_width'], n) for n in range(1, burst_bits + 1)):
+            raise ValueError("DDR4 user_addr_width must be 1..27 bits (64-byte bursts)")
         self.bank_id = 0 # only support one "bank" of PL DDR
 
         data_width = self.blk['width']

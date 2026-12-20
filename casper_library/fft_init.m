@@ -108,7 +108,7 @@ defaults = { ...
     'bitgrowth', 'off', ...
     'max_bits', 19, ...
     'hardcode_shifts', 'off', ...
-    'shift_schedule', [1 1 1 1 1], ...
+    'shift_schedule', [1 1 1 1 1 1], ...
     'dsp48_adders', 'off', ...
 };
 
@@ -182,6 +182,14 @@ end
 if n_inputs == 0,
   error('Use fft_biplex for single input per stream');
   clog('Use fft_biplex for single input per stream',{'error','fft_init_debug'});
+end
+
+if FFTSize - n_inputs < 2,
+  error('FFT: the biplex child requires at least two stages.');
+end
+
+if strcmp(unscramble, 'on') && (FFTSize < 2 * n_inputs || n_inputs >= FFTSize - 2),
+  error('FFT: FFTSize and n_inputs do not yield a supported unscrambler geometry.');
 end
 
 [temp, mult_spec] = multiplier_specification(mult_spec, FFTSize, blk);

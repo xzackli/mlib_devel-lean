@@ -86,6 +86,59 @@ for use_bram = [1 0]
 end
 end
 
+function testDualPortDelayAddressAndEnable(test)
+for mode = {'off', 'on'}
+    async = mode{1};
+    bank = [test.TestData.model '/Bank_' async];
+    add_block('casper_library_delays/delay_bram_prog_dp', bank, ...
+        'ram_bits', '2', 'bram_latency', '1', 'async', async);
+    delay_bram_prog_dp_init(bank, 'ram_bits', 2, 'bram_latency', 1, 'async', async);
+    ram = [bank '/Dual Port RAM'];
+    test.verifyEqual(get_param([bank '/wr_addr'], 'start_count'), '1');
+    test.verifyEqual(get_param([bank '/wr_addr'], 'n_bits'), 'ram_bits + 1');
+    test.verifyEqual(get_param([bank '/AddSub'], 'n_bits'), 'ram_bits + 1');
+    test.verifyEqual(get_param(ram, 'depth'), '2^(ram_bits + 1)');
+    test.verifyEqual(get_param(ram, 'en_a'), async);
+    test.verifyEqual(get_param(ram, 'en_b'), async);
+    test.verifyEqual(get_param([bank '/AddSub'], 'en'), async);
+    verify_edge(test, bank, 'Constant4', 1, 'Dual Port RAM', 6);
+    if strcmp(async, 'on')
+        verify_edge(test, bank, 'en', 1, 'wr_addr', 1);
+        verify_edge(test, bank, 'en', 1, 'AddSub', 3);
+        for port = [3 7 8]
+            verify_edge(test, bank, 'en', 1, 'Dual Port RAM', port);
+        end
+    else
+        verify_edge(test, bank, 'Constant2', 1, 'Dual Port RAM', 3);
+    end
+end
+end
+
+function testWidebandInclusiveMaximum(test)
+wide = [test.TestData.model '/WideMax'];
+add_block('casper_library_delays/delay_wideband_prog', wide, ...
+    'max_delay', '64', 'n_inputs_bits', '2', 'bram_latency', '2', ...
+    'async', 'on', 'bram_type', 'Dual Port');
+delay_wideband_prog_init(wide, 'max_delay', 64, 'n_inputs_bits', 2, ...
+    'bram_latency', 2, 'async', 'on', 'bram_type', 'Dual Port');
+% 63 needs addresses [15 16 16 16] and 64 needs [16 16 16 16].
+test.verifyEqual(get_param([wide '/delay_word'], 'n_bits'), '7');
+test.verifyEqual(get_param([wide '/bram_rd_addrs'], 'nbits'), '5');
+verify_edge(test, wide, 'delay_word', 1, 'bram_rd_addrs', 1);
+verify_edge(test, wide, 'bram_rd_addrs', 1, 'delay_dp0', 2);
+for k = 1:3
+    adder = sprintf('AddSub%d', k);
+    test.verifyEqual(get_param([wide '/' adder], 'precision'), 'User Defined');
+    test.verifyEqual(get_param([wide '/' adder], 'n_bits'), '5');
+    verify_edge(test, wide, adder, 1, sprintf('delay_dp%d', k), 2);
+end
+verify_edge(test, wide, 'en_delay0', 1, 'delay_sel', 2);
+verify_edge(test, wide, 'en_delay0', 1, 'en_delay1', 2);
+verify_edge(test, wide, 'en_delay1', 1, 'valid', 1);
+verify_edge(test, wide, 'en_delay0', 1, 'valid', 2);
+verify_edge(test, wide, 'valid', 1, 'barrel_switcher', 7);
+end
+
 function testBulkNamedDelays(test)
 mdl = test.TestData.model;
 wide = [mdl '/Wide'];

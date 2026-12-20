@@ -8,7 +8,7 @@ function bus_convert_init(blk, varargin)
   % in defaults so that same_state will return false for blocks drawn prior to
   % adding reg_retiming='on' to some of the underlying Delay blocks.
   defaults = { ...
-    'drawing_revision', 5, ...
+    'drawing_revision', 6, ...
     'drawing_version', 2, ...
     'n_bits_in', [8 8 8], ...
     'bin_pt_in', 8, ...
@@ -264,7 +264,10 @@ function bus_convert_init(blk, varargin)
     position = [xpos-convert_w/2 ypos_tmp xpos+convert_w/2 ypos_tmp+convert_d-20];
 
     input = ['debus/', num2str(index)];
-    if strcmp(of, 'on') && type_out(index) == 1
+    % convert_of tests sign extension. Nonnegative inputs instead overflow
+    % when any bit at or above the destination sign position is set.
+    signed_pair = type_in(index) == 1 && type_out(index) == 1;
+    if strcmp(of, 'on') && signed_pair
       conv_name = ['conv_of', num2str(index)];
       % The saved convert_of popup labels differ from the vendor labels.
       if quantization(index) == 2, quant = 'Round  (unbiased: even values)'; end
@@ -311,10 +314,19 @@ function bus_convert_init(blk, varargin)
 
     add_line(blk, input, [conv_name,'/1']);
     convert_sources{index} = [conv_name, '/1'];
-    if strcmp(of, 'on') && type_out(index) == 0
+    if strcmp(of, 'on') && ~signed_pair
+      magnitude_bits = double(bits_out) - double(type_out(index));
+      if type_out(index) == 1
+        % Retain the format checks previously made by convert_of.
+        if bits_in > 4096 || bits_out > 4096
+          error('casper:convert_of:FormatWidth', 'Fixed-point widths must be at most 4096 bits.');
+        end
+        validateattributes(pt_in, {'numeric'}, {'integer', 'nonnegative', '<=', double(bits_in)});
+        validateattributes(pt_out, {'numeric'}, {'integer', 'nonnegative', '<=', double(bits_out)});
+      end
       flag_position = position + [0 1 0 1]*(yinc + convert_d*compi);
       flag_sources{index} = unsigned_overflow(blk, conv_name, input, ...
-        bits_in, pt_in, type_in(index) == 1, bits_out, pt_out, quant, latency, flag_position);
+        bits_in, pt_in, type_in(index) == 1, magnitude_bits, pt_out, quant, latency, flag_position);
     end
   end
  

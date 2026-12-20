@@ -26,12 +26,40 @@ for antennas = [6 8]
     assert_connected(xeng, 'xeng_descramble', 'acc');
 end
 
-% Read ownership is independent of packing. The six-antenna 42-clock
-% schedule and the four-antenna 80-clock schedule are both exact fits.
-xeng_init(xeng, 'n_ants', 6, 'acc_len', 7, 'demux_factor', 2);
+% Read ownership and ship_el_del >= 0 (acc_len >= num_taps * demux_factor).
+xeng_init(xeng, 'n_ants', 6, 'acc_len', 8, 'demux_factor', 2);
 assert_connected(xeng, 'xeng_descramble', 'acc');
-xeng_init(xeng, 'n_ants', 4, 'acc_len', 20, 'demux_factor', 8);
+good = snapshot(xeng);
+expect_failure(@() xeng_init(xeng, 'n_ants', 6, 'acc_len', 7, 'demux_factor', 2), 'casper:xengDescrambleOutputSpace');
+assert(isequal(snapshot(xeng), good));
+xeng_init(xeng, 'n_ants', 4, 'acc_len', 24, 'demux_factor', 8);
 assert_connected(xeng, 'xeng_descramble_4ant', 'acc');
+good = snapshot(xeng);
+expect_failure(@() xeng_init(xeng, 'n_ants', 4, 'acc_len', 20, 'demux_factor', 8), 'casper:xengDescrambleOutputSpace');
+assert(isequal(snapshot(xeng), good));
+% The tap bus and both x_cast masks must agree across the log2 boundary.
+for antennas = [4 6]
+    child = 'xeng_descramble';
+    if antennas == 4, child = 'xeng_descramble_4ant'; end
+    for len = [8 9 128]
+        xeng_init(xeng, 'n_ants', antennas, 'n_bits', 4, 'acc_len', len, 'demux_factor', 1);
+        width = 9 + ceil(log2(len));
+        assert_double_parameter([xeng '/Constant'], 'n_bits', 8 * width);
+        assert_double_parameter([xeng '/' child '/x_cast'], 'n_bits_in', width);
+    end
+end
+
+% Exercise the standalone dual-pol mask, including integer input data.
+dual = [model '/dual_point'];
+add_block('casper_library_correlator/dual_pol_cmac', dual);
+for point = [0 2 3]
+    set_param(dual, 'n_bits_in', '4', 'bin_pt_in', num2str(point));
+    get_param(dual, 'MaskWSVariables');
+    for name = {'cmac', 'cmac1', 'cmac2', 'cmac3'}
+        assert_double_parameter([dual '/' name{1}], 'bin_pt_a', point);
+        assert_double_parameter([dual '/' name{1}], 'bin_pt_b', point);
+    end
+end
 xeng_init(xeng, 'n_ants', 4, 'acc_len', 22, 'demux_factor', 2);
 good = snapshot(xeng);
 expect_failure(@() xeng_init(xeng, 'n_ants', 4, 'acc_len', 22, 'demux_factor', 4), 'wide address 9');
@@ -2423,7 +2451,7 @@ for expr = {'uint8(8)', 'double(8)'}
     set_param(delay, 'DelayLen', sprintf('vec_len - %d', offset));
     set_param(pulse, 'pulse_len', 'vec_len');
     if strcmp(variant, 'addr_bram_vacc')
-        set_param(counter, 'n_bits', 'nextpow2(vec_len)');
+        set_param(counter, 'n_bits', 'nextpow2(vec_len)', 'cnt_type', 'Free Running', 'cnt_to', 'Inf');
     end
     for child = {'Constant', 'Adder'}
         set_param([blk '/' child{1}], 'n_bits', 'n_bits', 'bin_pt', 'bin_pt');
@@ -2469,6 +2497,9 @@ for expr = {'uint8(8)', 'double(8)'}
     if strcmp(variant, 'addr_bram_vacc')
         assert(strcmp(get_param(counter, 'n_bits'), 'nextpow2(double(vec_len))'));
         assert_double_parameter(counter, 'n_bits', 3);
+        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
+        assert_double_parameter(counter, 'cnt_to', 7);
     end
     % An equivalent child expression distinguishes a cache hit from a
     % redraw that reapplies the setters and saves the same hash.
@@ -2593,7 +2624,17 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
             counter = [blk '/Counter'];
             assert(strcmp(get_param(counter, 'n_bits'), 'nextpow2(double(vec_len))'));
             assert_double_parameter(counter, 'n_bits', 4);
+            assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+            assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
+            assert_double_parameter(counter, 'cnt_to', 8);
+            state = get_param(blk, 'UserData');
+            assert(state.parameters.vacc_expr_version == 4);
+            assert_wires(blk, {'new_acc/1', 'pulse_ext/1'; 'Delay4/1', 'Counter/1'; ...
+                'pulse_ext/1', 'Delay1/1'; 'Delay1/1', 'we/1'; ...
+                'new_acc/1', 'EdgeDelay/1'; 'EdgeDelay/1', 'EdgeInv/1'; ...
+                'EdgeInv/1', 'EdgeAnd/1'; 'new_acc/1', 'EdgeAnd/2'; 'EdgeAnd/1', 'Delay4/1'});
         end
+        check_vacc_pulse(pulse);
     end
 
     simple_bram_vacc_init(blk, 'vec_len', 9, 'arith_type', 'Signed', 'n_bits', 20, 'bin_pt', 4);
@@ -2624,7 +2665,40 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
     run_linear_callback(blk);
     assert(isequal(snapshot(blk), good) && strcmp(get_param(adder, 'n_bits'), marker));
     check_adder_wiring(blk, name, @() run_linear_callback(blk));
+    if strcmp(name, 'addr_bram_vacc')
+        counter = [blk '/Counter'];
+        set_param(counter, 'cnt_type', 'Free Running', 'cnt_to', 'Inf');
+        run_linear_callback(blk);
+        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
+        assert_double_parameter(counter, 'cnt_to', 8);
+        % A stale terminal value alone must also invalidate the version-4 cache.
+        set_param(counter, 'cnt_to', '7');
+        run_linear_callback(blk);
+        assert_double_parameter(counter, 'cnt_to', 8);
+        simple_bram_vacc_init(blk, 'vec_len', 10, 'arith_type', 'Signed', 'n_bits', 20, 'bin_pt', 6);
+        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmp(get_param(counter, 'cnt_to'), '9'));
+        assert_double_parameter(counter, 'cnt_to', 9);
+        assert_double_parameter(counter, 'n_bits', 4);
+    end
 end
+dsp = [model '/override_dsp48e_bram_vacc'];
+add_block('casper_library_accumulators/dsp48e_bram_vacc', dsp, 'vec_len', '9');
+check_vacc_pulse([dsp '/pulse_ext']);
+end
+
+function check_vacc_pulse(pulse)
+assert_double_parameter(pulse, 'pulse_len', 9);
+assert_wires(pulse, {'in/1', 'posedge/1'; 'posedge/1', 'Counter3/1'; ...
+    'posedge/1', 'Armed/1'; 'posedge/1', 'Armed/2'; ...
+    'Counter3/1', 'Relational5/1'; 'Constant5/1', 'Relational5/2'; ...
+    'Relational5/1', 'Gate/1'; 'Armed/1', 'Gate/2'; 'Gate/1', 'out/1'; 'Gate/1', 'Counter3/2'});
+assert(strcmp(get_param([pulse '/Armed'], 'en'), 'on'));
+assert(strcmp(get_param([pulse '/Armed'], 'rst'), 'off'));
+assert_double_parameter([pulse '/Armed'], 'init', 0);
+assert(strcmp(get_param([pulse '/Gate'], 'logical_function'), 'AND'));
+assert_double_parameter([pulse '/Gate'], 'latency', 0);
 end
 
 function check_adder_wiring(blk, variant, draw)

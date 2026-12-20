@@ -43,7 +43,7 @@ function biplex_cplx_unscrambler_init(blk, varargin)
     'bram_latency', 2, ...
     'coeffs_bit_limit', 8, ...
     'async', 'off'};
-  state_args = {'defaults', defaults, 'draw_version', 1, 'vmc_parameter_version', 1, varargin{:}};
+  state_args = {'defaults', defaults, 'draw_version', 2, 'vmc_parameter_version', 1, varargin{:}};
 
   % Verify that this is the right mask for the block.
   check_mask_type(blk, 'biplex_cplx_unscrambler');
@@ -189,6 +189,14 @@ function biplex_cplx_unscrambler_init(blk, varargin)
   add_line(blk,'barrel_switcher/2','reorder/3');
   add_line(blk,'barrel_switcher/3','reorder1/3');
 
+  if strcmp(async, 'on'),
+    reuse_block(blk, 'l0', 'xbsIndex_r4/Logical', ...
+            'logical_function', 'AND', ...
+            'inputs', '2', ...
+            'latency', '0', ...
+            'Position', [530 92 555 123]);
+  end
+
   %
   % second barrel switcher
   %
@@ -225,8 +233,15 @@ function biplex_cplx_unscrambler_init(blk, varargin)
           'n_inputs', '1', 'async', async, ...
           'Position', [740 61 830 274]);
   
-  add_line(blk,'reorder/1','Counter1/1');
-  add_line(blk,'reorder/1','barrel_switcher1/2');
+  if strcmp(async, 'on'),
+    add_line(blk,'reorder/1','l0/1');
+    add_line(blk,'reorder/2','l0/2');
+    add_line(blk,'l0/1','Counter1/1');
+    add_line(blk,'l0/1','barrel_switcher1/2');
+  else,
+    add_line(blk,'reorder/1','Counter1/1');
+    add_line(blk,'reorder/1','barrel_switcher1/2');
+  end
   add_line(blk,'reorder/3','barrel_switcher1/3');
   add_line(blk,'reorder1/3','barrel_switcher1/4');
   add_line(blk,'Constant2/1','Relational1/1');

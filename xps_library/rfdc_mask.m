@@ -197,14 +197,15 @@ function [] = rfdc_mask(gcb,force)
       SystemClocking.Visible = 'off';
   end
 
-  % validate MTS for adc tiles
-  if (mts_adc(1) && ~tiles(1))
+  % validate MTS across all enabled ADC and DAC tiles (PG269 master Tiles 224 and 228)
+  if (mts_adc(1) && ~tiles(1)) || ...
+      (any(tiles(2:adc_num_tile) & mts_adc(2:end)) && ~(tiles(1) && mts_adc(1)))
     error('Tile 224 must be enabled with Multi-Tile Synchronization on when using MTS on ADC tiles');
     return
   end
 
-  % validate MTS for dac tile
-  if (mts_dac(1) && ~tiles(5))
+  if (mts_dac(1) && ~tiles(5)) || ...
+      (any(tiles(6:num_tiles) & mts_dac(2:end)) && ~(tiles(5) && mts_dac(1)))
     error('Tile 228 must be enabled with Multi-Tile Synchronization on when using MTS on DAC tiles');
     return
   end
