@@ -760,31 +760,31 @@ class rfdc(YellowBlock):
             # vout ports
             bd_inst.add_port('vout{:s}_p'.format(didx), 'vout{:s}_p'.format(didx),  dir='out', parent_port=True)
             bd_inst.add_port('vout{:s}_n'.format(didx), 'vout{:s}_n'.format(didx),  dir='out', parent_port=True)
-            # maxis data ports
+            # saxis data ports (tvalid is an input to RFDC DAC; tready is an output)
             if d.mixer_type != 'Off' and d.mixer_type != False: #only add slices that aren't odd and in a IQ->IQ config
               bd_inst.add_port('s{:s}_axis_tdata'.format(didx), self.gateway_name('s{:s}_axis_tdata'.format(didx), clean_stem=True), width=data_width)
-              bd_inst.add_port('s{:s}_axis_tready'.format(didx), "1'b1",)
-              bd_inst.add_port('s{:s}_axis_tvalid'.format(didx), 's{:s}_axis_tvalid'.format(didx))
+              bd_inst.add_port('s{:s}_axis_tvalid'.format(didx), "1'b1",)
+              bd_inst.add_port('s{:s}_axis_tready'.format(didx), 's{:s}_axis_tready'.format(didx))
           else: # Dual tile architecture
-            d = self.dacs[n_didx+2*int(didx[0])] # 2 dac slices for each QT tile
+            d = self.dacs[n_didx+2*int(didx[0])] # 2 dac slices for each DT tile
             data_width = 16*d.sample_per_cycle
-            # vin ports
+            # vout ports
             # n_didx = int(didx[1])
             bd_inst.add_port('vout{:d}{:d}_p'.format(tidx, 2*n_didx), 'vout{:d}{:d}_p'.format(tidx, 2*n_didx),  dir='out', parent_port=True) # DAC location is 0 or 2
             bd_inst.add_port('vout{:d}{:d}_n'.format(tidx, 2*n_didx), 'vout{:d}{:d}_n'.format(tidx, 2*n_didx),  dir='out', parent_port=True)
-            # maxis ports-dual architecture rfsocs the I/Q streams are output on seperate maxis interfaces needing different rules depending on the configuration
+            # saxis ports-dual architecture rfsocs the I/Q streams are input on separate saxis interfaces needing different rules depending on the configuration
             if d.analog_output == 'Real':
               # no difference between Real -> Real and I/Q -> Real
               bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), self.gateway_name('s{:d}{:d}_axis_tdata'.format(tidx, n_didx), clean_stem=True), width=data_width)
-              bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), "1'b1",)
-              bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tvalid'.format(tidx, n_didx))
+              bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), "1'b1",)
+              bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tready'.format(tidx, 2*n_didx))
             else: # analog mode is I/Q
               # mixer mode is 'I/Q -> I/Q'
               # enabled adcs is both [0, 1]
               if d.mixer_type != 'Off' and d.mixer_type != False: #only add the even slices for s_axis ports
                 bd_inst.add_port('s{:d}{:d}_axis_tdata'.format(tidx, 2*n_didx), self.gateway_name('s{:d}{:d}_axis_tdata'.format(tidx, n_didx), clean_stem=True), width=data_width)
-                bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), "1'b1",)
-                bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tvalid'.format(tidx, n_didx))
+                bd_inst.add_port('s{:d}{:d}_axis_tvalid'.format(tidx, 2*n_didx), "1'b1",)
+                bd_inst.add_port('s{:d}{:d}_axis_tready'.format(tidx, 2*n_didx), 's{:d}{:d}_axis_tready'.format(tidx, 2*n_didx))
 
 
   def gen_constraints(self):

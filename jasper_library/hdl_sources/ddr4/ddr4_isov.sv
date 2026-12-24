@@ -106,11 +106,16 @@ assign mig_accept_write = mig_ui_ready
                         & app_rdy
                         & app_wr_rdy;
 
-// Only accepted commands allocate credit. Returning data cannot be stalled.
+// Only accepted commands allocate credit. Returning data cannot be stalled;
+// qualify returns against pre-edge outstanding credits so stale post-reset
+// MIG beats neither underflow reads_pending nor enter rx_fifo_axis.
+logic valid_rd_return;
+assign valid_rd_return = app_rd_valid & (reads_pending != '0);
+
 always_ff @(posedge ddr4_ui_clk) begin
   if (ddr4_ui_sync_rst)
     reads_pending <= '0;
-  else case ({mig_accept_read, app_rd_valid})
+  else case ({mig_accept_read, valid_rd_return})
     2'b10: reads_pending <= reads_pending + 1'b1;
     2'b01: reads_pending <= reads_pending - 1'b1;
     default: reads_pending <= reads_pending;
@@ -228,7 +233,7 @@ rx_fifo_axis (
   .s_aclk(ddr4_ui_clk),
   .s_aresetn(~ddr4_ui_sync_rst),
   .s_axis_tdata(app_rd_data),
-  .s_axis_tvalid(app_rd_valid),
+  .s_axis_tvalid(valid_rd_return),
   .s_axis_tlast(app_rd_end),
   .s_axis_tready(rd_fifo_ready),
   // simulink side
