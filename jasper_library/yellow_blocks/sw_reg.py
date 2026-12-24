@@ -65,12 +65,23 @@ class sw_reg(YellowBlock):
                 inst.add_port('user_clk', signal='user_clk', parent_sig=False)
                 inst.add_port('user_data_out', signal=self.exact_gateway_name('user_data_out'), width=32)
 
-    #def gen_constraints(self):
-    #    if self.platform.mmbus_architecture[0] == 'AXI4-Lite':
-    #        return []
-    #    else:
-    #        # Allow 2 cycles for the handshaking registers. Could TIG them altogether?
-    #        return [
-    #            RawConstraint('set_multicycle_path -from [get_pins %s/register_request_reg/C] -to [get_pins %s/register_requestR_reg/D] 2' % (self.fullname, self.fullname)),
-    #            RawConstraint('set_multicycle_path -from [get_pins %s/register_request_reg/C] -to [get_pins %s/register_requestR_reg/D] -hold 1' % (self.fullname, self.fullname)),
-    #        ]
+    def gen_constraints(self):
+        if self.blk['io_dir'] == 'From Processor' and self.platform.mmbus_architecture[0] != 'AXI4-Lite':
+            rate_mhz = float(getattr(self.platform, 'user_clk_rate', 100.0) or 100.0)
+            user_period_ns = (1000.0 / rate_mhz) if rate_mhz > 0.0 else 10.0
+            max_delay_ns = max(1.0, min(8.0, user_period_ns))
+            return [
+                RawConstraint(
+                    'set_max_delay -datapath_only -from [get_cells -quiet {%s/cdc_data_reg[*]}] -to [get_cells -quiet {%s/user_data_out_reg_reg[*]}] %.3f'
+                    % (self.fullname, self.fullname, max_delay_ns)
+                ),
+                RawConstraint(
+                    'set_false_path -from [get_cells -quiet {%s/req_toggle_reg}] -to [get_cells -quiet {%s/req_sync1_reg}]'
+                    % (self.fullname, self.fullname)
+                ),
+                RawConstraint(
+                    'set_false_path -from [get_cells -quiet {%s/seen_toggle_reg}] -to [get_cells -quiet {%s/ack_sync1_reg}]'
+                    % (self.fullname, self.fullname)
+                ),
+            ]
+        return []

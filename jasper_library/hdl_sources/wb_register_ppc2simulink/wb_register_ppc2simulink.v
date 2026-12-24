@@ -1,3 +1,4 @@
+(* KEEP_HIERARCHY = "yes" *)
 module wb_register_ppc2simulink #(
     parameter INIT_VAL = 32'h00000000
   ) (
@@ -16,83 +17,128 @@ module wb_register_ppc2simulink #(
     output [31:0] user_data_out
   );
 
-  /* Wishbone clock domain data value */
+  /* Wishbone domain shadow register (CPU readback and latest committed word) */
   reg [31:0] reg_buffer = INIT_VAL;
-  /* Handshake signal from Wishbone to application indicating data is ready to be latched */
-  reg register_ready = 1'b0;
-  /* Handshake signal from application to Wishbone indicating data has been latched */
-  reg register_done = 1'b0;
-
-  assign wb_err_o = 1'b0;
-
-  reg wb_ack_reg = 1'b0;
-  assign wb_ack_o = wb_ack_reg;
-
-  (* ASYNC_REG = "true" *) reg register_doneR = 1'b0;
-  (* ASYNC_REG = "true" *) reg register_doneRR = 1'b0;
-
-  (* ASYNC_REG = "true" *) reg register_readyR = 1'b0;
-  (* ASYNC_REG = "true" *) reg register_readyRR = 1'b0;
+  /* Frozen CDC payload register: strictly immutable while req_toggle != ack_sync2 */
+  reg [31:0] cdc_data = INIT_VAL;
+  /* Application clock domain output register */
   reg [31:0] user_data_out_reg = INIT_VAL;
 
+  /* 4-deep pending shift queue: losslessly preserves multi-write software
+   * control sequences (e.g. 0 -> 1 -> 0 casperfpga snapshot arm pulses, up to
+   * 5 back-to-back writes with 0 user_clk ticks between them), while coalescing
+   * into tail slot q3 if >5 writes arrive while user_clk is stopped at 0 Hz. */
+  reg [31:0] q0 = INIT_VAL;
+  reg [31:0] q1 = INIT_VAL;
+  reg [31:0] q2 = INIT_VAL;
+  reg [31:0] q3 = INIT_VAL;
+  reg [2:0]  q_count = 3'd0;
+
+  /* Non-blocking 2-phase toggle CDC handshake */
+  reg req_toggle  = 1'b0;
+  reg seen_toggle = 1'b0;
+  reg wb_ack_reg  = 1'b0;
+
+  (* ASYNC_REG = "TRUE" *) reg req_sync1 = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg req_sync2 = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg ack_sync1 = 1'b0;
+  (* ASYNC_REG = "TRUE" *) reg ack_sync2 = 1'b0;
+
+  /* Suppress unused port warnings while keeping exact Wishbone slave signature */
+  wire _unused_ok = &{1'b0, wb_adr_i};
+
+  wire wb_req   = wb_cyc_i && wb_stb_i && !wb_ack_reg;
+  /* Zero byte-enable (wb_sel_i == 4'b0000, e.g. AXI4-Lite zero WSTRB through
+   * axi_wb_bridge) still ACKs in 1 cycle without mutating reg_buffer. */
+  wire wb_write = !wb_rst_i && wb_req && wb_we_i && (|wb_sel_i);
+  wire cdc_idle = (req_toggle == ack_sync2);
+
+  wire [31:0] byte_mask = {
+    {8{wb_sel_i[3]}}, {8{wb_sel_i[2]}},
+    {8{wb_sel_i[1]}}, {8{wb_sel_i[0]}}
+  };
+  wire [31:0] next_reg = (reg_buffer & ~byte_mask) | (wb_dat_i & byte_mask);
+
+  assign wb_err_o      = 1'b0;
+  assign wb_ack_o      = wb_ack_reg;
+  assign wb_dat_o      = wb_ack_reg ? reg_buffer : 32'b0;
   assign user_data_out = user_data_out_reg;
 
-  // wbs_arbiter pulses CYC/STB for ONE clock and waits for ACK (Jasper
-  // TIMEOUT=1024). Remember that request even if the master drops STB.
-  // One outstanding bus transaction, and one independent CDC mailbox.
-  reg pending = 1'b0;
-  reg [31:0] pending_data;
-  reg reset_pending = 1'b0;
-  wire request = wb_stb_i && wb_cyc_i && !wb_ack_reg;
-  wire cdc_busy = register_ready || register_doneRR;
-  wire launch = !wb_rst_i && !wb_ack_reg && !cdc_busy && !reset_pending &&
-                (pending || (request && wb_we_i));
-  wire read = request && !wb_we_i && !pending;
-
-  assign wb_dat_o = wb_ack_reg ? (reset_pending ? INIT_VAL : reg_buffer) : 32'b0;
-
   always @(posedge wb_clk_i) begin
-    register_doneR  <= register_done;
-    register_doneRR <= register_doneR;
-    wb_ack_reg <= !wb_rst_i && (read || launch);
-    if (register_doneRR)
-      register_ready <= 1'b0;
+    ack_sync1  <= seen_toggle;
+    ack_sync2  <= ack_sync1;
+    /* Always ACK reads and writes in 1 cycle so a stopped/uninitialized
+     * ADC user_clk at boot can never time out wbs_arbiter or emit a late ACK. */
+    wb_ack_reg <= !wb_rst_i && wb_req;
 
-    // A bus reset cancels unacknowledged requests. Let a prior ACKed word
-    // drain, then restore INIT_VAL through the same handshake. There is no
-    // independent user reset pin. Never reset the bundled data mid-transfer.
     if (wb_rst_i) begin
-      pending <= 1'b0;
-      reset_pending <= (reg_buffer != INIT_VAL);
-    end else begin
-      if (reset_pending && !cdc_busy) begin
-        reset_pending <= 1'b0;
-        reg_buffer <= INIT_VAL;
-        register_ready <= 1'b1;
+      reg_buffer <= INIT_VAL;
+      if (cdc_idle) begin
+        q_count <= 3'd0;
+        if (cdc_data != INIT_VAL) begin
+          cdc_data   <= INIT_VAL;
+          req_toggle <= ~req_toggle;
+        end
+      end else begin
+        if (cdc_data != INIT_VAL) begin
+          q0      <= INIT_VAL;
+          q_count <= 3'd1;
+        end else begin
+          q_count <= 3'd0;
+        end
       end
-      if (launch) begin
-        pending <= 1'b0;
-        reg_buffer <= pending ? pending_data : wb_dat_i;
-        register_ready <= 1'b1;
-      end else if (request && wb_we_i && !pending) begin
-        pending <= 1'b1;
-        pending_data <= wb_dat_i;
+    end else begin
+      if (wb_write) begin
+        reg_buffer <= next_reg;
+      end
+
+      if (cdc_idle) begin
+        if (q_count != 3'd0) begin
+          cdc_data   <= q0;
+          req_toggle <= ~req_toggle;
+          if (wb_write) begin
+            q0      <= (q_count == 3'd1) ? next_reg : q1;
+            q1      <= (q_count == 3'd2) ? next_reg : q2;
+            q2      <= (q_count == 3'd3) ? next_reg : q3;
+            q3      <= next_reg;
+            q_count <= q_count;
+          end else begin
+            q0      <= q1;
+            q1      <= q2;
+            q2      <= q3;
+            q_count <= q_count - 3'd1;
+          end
+        end else if (wb_write) begin
+          cdc_data   <= next_reg;
+          req_toggle <= ~req_toggle;
+        end
+      end else if (wb_write) begin
+        if (q_count == 3'd0) begin
+          q0      <= next_reg;
+          q_count <= 3'd1;
+        end else if (q_count == 3'd1) begin
+          q1      <= next_reg;
+          q_count <= 3'd2;
+        end else if (q_count == 3'd2) begin
+          q2      <= next_reg;
+          q_count <= 3'd3;
+        end else if (q_count == 3'd3) begin
+          q3      <= next_reg;
+          q_count <= 3'd4;
+        end else begin
+          q3      <= next_reg;
+        end
       end
     end
   end
 
   always @(posedge user_clk) begin
-    /* Clock domain crossing registering */
-    register_readyR  <= register_ready;
-    register_readyRR <= register_readyR;
+    req_sync1 <= req_toggle;
+    req_sync2 <= req_sync1;
 
-    if (!register_readyRR) begin
-      register_done <= 1'b0;
-    end else begin
-      register_done <= 1'b1;
-      if (!register_done) begin
-        user_data_out_reg <= reg_buffer;
-      end
+    if (req_sync2 != seen_toggle) begin
+      user_data_out_reg <= cdc_data;
+      seen_toggle       <= req_sync2;
     end
   end
 endmodule
