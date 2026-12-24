@@ -220,6 +220,11 @@ function draw_errorcounter(sys, xpos, ypos, targetname, frame_len, sourceeof, so
     errchk_name = [targetname, '_errchk'];
     delay_name = [targetname, '_del'];
     delete_block_lines_s([sys, '/', errchk_name]);
+    if getSimulinkBlockHandle([sys, '/', errchk_name]) ~= -1 && ...
+            strcmp(get_param([sys, '/', errchk_name], 'AncestorBlock'), 'casper_library_communications/frame_len_checker') && ...
+            getSimulinkBlockHandle([sys, '/', errchk_name, '/oversize']) == -1
+        delete_block_s([sys, '/', errchk_name]);
+    end
     delete_block_lines_s([sys, '/', nobad_name]);
     delete_block_lines_s([sys, '/', targetname]);
     delete_block_lines_s([sys, '/', ctr_name]);

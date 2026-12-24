@@ -41,13 +41,36 @@ assert(isequal(snapshot(xeng), good));
 for antennas = [4 6]
     child = 'xeng_descramble';
     if antennas == 4, child = 'xeng_descramble_4ant'; end
-    for len = [8 9 128]
+    for len = [6 8 9 128]
         xeng_init(xeng, 'n_ants', antennas, 'n_bits', 4, 'acc_len', len, 'demux_factor', 1);
         width = 9 + ceil(log2(len));
         assert_double_parameter([xeng '/Constant'], 'n_bits', 8 * width);
         assert_double_parameter([xeng '/' child '/x_cast'], 'n_bits_in', width);
     end
 end
+
+% Saved pre-v5 xeng designs with stale inactive descrambler diagrams must migrate,
+% while second redraw hits cache and custom non-library children are preserved.
+mig_xeng = [model '/mig_xeng'];
+add_block('casper_library_correlator/xeng', mig_xeng, ...
+    'n_ants', '6', 'n_bits', '4', 'acc_len', '6', 'demux_factor', '1');
+xeng_init(mig_xeng, 'n_ants', 6, 'n_bits', 4, 'acc_len', 6, 'demux_factor', 1);
+stale_child = [mig_xeng '/xeng_descramble'];
+old_init = strrep(get_param(stale_child, 'MaskInitialization'), 'ceil(log2(acc_len))', 'floor(log2(acc_len))');
+set_param(stale_child, 'MaskInitialization', old_init);
+delete_block_lines([stale_child '/ReadArmed']);
+delete_block([stale_child '/ReadArmed']);
+v4_state = {'block_version', 4, 'n_ants', 6, 'n_bits', 4, 'acc_len', 6, ...
+    'demux_factor', 1, 'add_latency', 1, 'mult_latency', 1, ...
+    'bram_latency', 2, 'use_ded_mult', 1, 'mult_type', 1, 'use_bram_delay', 1};
+save_state(mig_xeng, v4_state, v4_state{:});
+xeng_init(mig_xeng, 'n_ants', 6, 'n_bits', 4, 'acc_len', 6, 'demux_factor', 1);
+assert(getSimulinkBlockHandle([stale_child '/ReadArmed']) ~= -1);
+assert(~isempty(strfind(get_param(stale_child, 'MaskInitialization'), 'ceil(log2(acc_len))')));
+assert_double_parameter([stale_child '/x_cast'], 'n_bits_in', 9 + ceil(log2(6)));
+migrated_handle = get_param(stale_child, 'Handle');
+xeng_init(mig_xeng, 'n_ants', 6, 'n_bits', 4, 'acc_len', 6, 'demux_factor', 1);
+assert(get_param(stale_child, 'Handle') == migrated_handle);
 
 % Exercise the standalone dual-pol mask, including integer input data.
 dual = [model '/dual_point'];

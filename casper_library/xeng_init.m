@@ -13,11 +13,13 @@ defaults = {'n_ants',8,...
             'bram_latency', 2,...   
             'acc_len', 128};
 check_mask_type(blk, 'xeng');
+redraw = begin_xeng_redraw(get_param(blk, 'Handle'));
+if isempty(redraw), return, end
 
 n_ants = get_var('n_ants', 'defaults', defaults, varargin{:});
 validateattributes(n_ants, {'numeric'}, {'scalar', 'real', 'finite', 'integer'}, mfilename, 'n_ants');
 if n_ants == 0
-    state = {'block_version', 4, 'defaults', defaults, varargin{:}};
+    state = {'block_version', 5, 'defaults', defaults, varargin{:}};
     if same_state(blk, state{:}), return, end
     munge_block(blk, varargin{:});
     delete_lines(blk);
@@ -143,7 +145,7 @@ end
 arg_names = varargin(1:2:end);
 extra_args = varargin;
 extra_args(repelem(ismember(arg_names, [defaults(1:2:end), {'mult_type'}]), 2)) = [];
-state = {'block_version', 4, 'n_ants', n_ants, 'n_bits', n_bits, 'acc_len', acc_len, ...
+state = {'block_version', 5, 'n_ants', n_ants, 'n_bits', n_bits, 'acc_len', acc_len, ...
     'demux_factor', demux_factor, 'add_latency', add_latency, 'mult_latency', mult_latency, ...
     'bram_latency', bram_latency, 'use_ded_mult', use_ded_mult, 'mult_type', mult_type, ...
     'use_bram_delay', use_bram_delay, extra_args{:}};
@@ -268,6 +270,21 @@ reuse_block(blk, 'mcnt_in', 'built-in/inport','Position', [55,293,85,307]);
 
 last_baseline_tap = ['baseline_tap', num2str(floor(n_ants/2))];
 
+% Migrate obsolete inactive descrambler copies (pre-ceil(log2(acc_len)) width
+% or pre-ReadArmed startup qualification) while preserving custom user blocks.
+if (n_ants == 4)
+    desc_name = 'xeng_descramble_4ant';
+else
+    desc_name = 'xeng_descramble';
+end
+desc_blk = [blk, '/', desc_name];
+if getSimulinkBlockHandle(desc_blk) ~= -1 && ...
+        strcmp(get_param(desc_blk, 'AncestorBlock'), ['casper_library_correlator/', desc_name]) && ...
+        (getSimulinkBlockHandle([desc_blk, '/ReadArmed']) == -1 || ...
+         isempty(strfind(get_param(desc_blk, 'MaskInitialization'), 'ceil(log2(acc_len))')))
+    delete_block(desc_blk);
+end
+
 if (n_ants == 4)
     reuse_block(blk, 'xeng_descramble_4ant', 'casper_library_correlator/xeng_descramble_4ant', ...
         'Position', [x + 100, 105, x + 200, 163], ...
@@ -366,4 +383,16 @@ if ischar(value) || (isstring(value) && isscalar(value))
 end
 validateattributes(value, {'numeric', 'logical'}, {'scalar', 'real', 'finite', 'integer'}, mfilename, name);
 value = double(value);
+end
+
+function guard = begin_xeng_redraw(block, release)
+% Child parameter evaluation on a freshly loaded model can re-enter xeng_init.
+persistent active
+guard = [];
+if nargin == 2 && release
+    active(active == block) = [];
+elseif ~ismember(block, active)
+    guard = onCleanup(@() begin_xeng_redraw(block, true));
+    active(end+1) = block;
+end
 end
