@@ -19,7 +19,7 @@ defaults = { ...
   'bram_latency', 2, ...
   'bram_type', 'Dual Port', ...
   'async', 'off', ...
-  'block_version', 3};
+  'block_version', 4};
  
 check_mask_type(blk, 'delay_wideband_prog');
 
@@ -51,16 +51,19 @@ if max_delay > 0
   bank_depth = ceil(double(max_delay)/n_inputs);
   [fraction, exponent] = log2(bank_depth);
   ram_bits = exponent - (fraction == 0.5);
+  bank_capacity = 2^ram_bits;
   if single_port
-    bank_capacity = 2^ram_bits;
     if bram_latency >= bank_capacity - 1
       error(['delay_wideband_prog: rounded Single Port capacity must be at least ' ...
         'BRAM latency + 2 per lane (got %.0f entries per lane for latency %.0f).'], bank_capacity, bram_latency);
     end
     delay_offset = (bram_latency + 1)*n_inputs;
     delay_cap = bank_capacity*n_inputs - delay_offset - 1;
-  elseif ram_bits < 1
-    error('delay_wideband_prog: Dual Port Max Delay must exceed one frame (%.0f samples).', n_inputs);
+  else
+    if ram_bits < 1
+      error('delay_wideband_prog: Dual Port Max Delay must exceed one frame (%.0f samples).', n_inputs);
+    end
+    delay_cap = (bank_capacity - 2)*n_inputs;
   end
   % Include the exact bank geometry and latency in the redraw key.
   exact_bram_timing = [bank_depth bram_latency n_inputs_bits];
@@ -81,10 +84,9 @@ end
 
 % The single-port offset contributes L+1 bank clocks at zero command.
 % The barrel, when present, delays the already aligned data and sync together.
-% A dual-port bank accepts the inclusive quotient ceil(max_delay/N).
-% Its extra physical address bit covers this carry and leaves room for
-% the registered read even when ram_bits=1.
-address_bits = ram_bits + ~single_port;
+% Dual-port banks preserve stock 2^ram_bits depth (no BRAM doubling) and clip
+% commands to (2^ram_bits - 2)*N so every lane address stays <= 2^ram_bits - 2
+% (no carry wraparound and strict Port A/B address separation).
 sync_latency = bram_latency + 1;
 latency = sync_latency + single_port;
 
@@ -110,7 +112,7 @@ add_line(blk, 'ld_delay/1', 'delay_reg/2', 'autorouting', 'on');
 reuse_block(blk, 'bram_rd_addrs', 'xbsIndex_r4/Slice', ...
   'Position', [420 282 450 308], ...
   'mode', 'Lower Bit Location + Width', ...
-  'nbits', num2str(address_bits), ...
+  'nbits', num2str(ram_bits), ...
   'bit0', num2str(n_inputs_bits), ...
   'base0', 'LSB of Input');
  
@@ -157,13 +159,27 @@ if single_port
 
   add_line(blk, 'delay_reg/1', 'mux_delay/3', 'autorouting', 'on');
 else
-  % Extend before slicing so existing narrow external delay buses still fit.
-  reuse_block(blk, 'delay_word', 'xbsIndex_r4/Convert', ...
-    'arith_type', 'Unsigned', 'n_bits', num2str(address_bits + n_inputs_bits), ...
-    'bin_pt', '0', 'latency', '0', 'overflow', 'Wrap', 'quantization', 'Truncate', ...
-    'Position', [310 276 345 304]);
-  add_line(blk, 'delay_reg/1', 'delay_word/1');
-  add_line(blk, 'delay_word/1', 'bram_rd_addrs/1');
+  % Clip dual-port commands to (2^ram_bits - 2)*N (0-latency mux, 0 extra BRAM)
+  % so carry lanes never wrap (2^ram_bits - 1) + 1 -> 0 or collide with wr_addr.
+  reuse_block(blk, 'max_delay', 'xbsIndex_r4/Constant',...
+    'Position', [115 230 145 250],...
+    'const', sprintf('%.0f', delay_cap),...
+    'gui_display_data_type', 'Fixed-point', 'arith_type', 'Unsigned',...
+    'n_bits', num2str(ram_bits + n_inputs_bits),...
+    'bin_pt', '0',...
+    'explicit_period', 'on',...
+    'period', '1');
+
+  reuse_block(blk, 'max_delay_chk', 'xbsIndex_r4/Relational', ...
+    'latency', '0', 'Position', [185 234 225 276], 'mode', 'a<=b');
+  add_line(blk, 'delay_reg/1', 'max_delay_chk/1', 'autorouting', 'on');
+  add_line(blk, 'max_delay/1', 'max_delay_chk/2', 'autorouting', 'on');
+
+  reuse_block(blk, 'mux_delay', 'xbsIndex_r4/Mux', 'Position', [250 245 275 315], 'inputs', '2', 'latency', '0');
+  add_line(blk, 'max_delay_chk/1', 'mux_delay/1', 'autorouting', 'on');
+  add_line(blk, 'max_delay/1', 'mux_delay/2', 'autorouting', 'on');
+  add_line(blk, 'delay_reg/1', 'mux_delay/3', 'autorouting', 'on');
+  add_line(blk, 'mux_delay/1', 'bram_rd_addrs/1', 'autorouting', 'on');
 end
 
 if n_inputs_bits > 0, 
@@ -183,7 +199,7 @@ if n_inputs_bits > 0,
   if single_port
     add_line(blk, 'delay_adder/1', 'shift_sel/1', 'autorouting', 'on');
   else
-    add_line(blk, 'delay_reg/1', 'shift_sel/1');
+    add_line(blk, 'mux_delay/1', 'shift_sel/1');
   end
 
   %delay shift value to match delay latency through delay brams
@@ -279,7 +295,7 @@ for n=0:n_inputs-1
       reuse_block(blk, add_name, 'xbsIndex_r4/AddSub', ...
         'en', 'off', 'Position', [515 y+17 550 y+53], ...
         'mode', 'Addition', 'arith_type', 'Unsigned', ...
-        'precision', 'User Defined', 'n_bits', num2str(address_bits), ...
+        'precision', 'User Defined', 'n_bits', num2str(ram_bits), ...
         'bin_pt', '0', 'quantization', 'Truncate', ...
         'overflow', 'Wrap', 'latency', '0');
       add_line(blk, 'bram_rd_addrs/1', [add_name, '/1']);

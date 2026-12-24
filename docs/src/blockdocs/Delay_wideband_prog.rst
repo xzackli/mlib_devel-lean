@@ -78,5 +78,8 @@ entries more than the BRAM latency in each bank.
 
 The block has a fixed baseline delay in addition to the requested
 delay. Single Port adds an internal address offset and clips commands
-to the largest value that fits with that offset. Changing a Single Port
-delay can disturb the buffered output while the addresses settle.
+to ``(2^ram_bits - bram_latency - 1) * N - 1``. Dual Port keeps
+``2^ram_bits`` depth per bank and clips commands to
+``(2^ram_bits - 2) * N`` so fine-rotation carries never wrap or collide
+with the active write address. Changing a Single Port delay can disturb
+the buffered output while the addresses settle.

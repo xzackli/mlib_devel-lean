@@ -89,27 +89,46 @@ end
 function testDualPortDelayAddressAndEnable(test)
 for mode = {'off', 'on'}
     async = mode{1};
-    bank = [test.TestData.model '/Bank_' async];
-    add_block('casper_library_delays/delay_bram_prog_dp', bank, ...
-        'ram_bits', '2', 'bram_latency', '1', 'async', async);
-    delay_bram_prog_dp_init(bank, 'ram_bits', 2, 'bram_latency', 1, 'async', async);
-    ram = [bank '/Dual Port RAM'];
-    test.verifyEqual(get_param([bank '/wr_addr'], 'start_count'), '1');
-    test.verifyEqual(get_param([bank '/wr_addr'], 'n_bits'), 'ram_bits + 1');
-    test.verifyEqual(get_param([bank '/AddSub'], 'n_bits'), 'ram_bits + 1');
-    test.verifyEqual(get_param(ram, 'depth'), '2^(ram_bits + 1)');
-    test.verifyEqual(get_param(ram, 'en_a'), async);
-    test.verifyEqual(get_param(ram, 'en_b'), async);
-    test.verifyEqual(get_param([bank '/AddSub'], 'en'), async);
-    verify_edge(test, bank, 'Constant4', 1, 'Dual Port RAM', 6);
-    if strcmp(async, 'on')
-        verify_edge(test, bank, 'en', 1, 'wr_addr', 1);
-        verify_edge(test, bank, 'en', 1, 'AddSub', 3);
-        for port = [3 7 8]
-            verify_edge(test, bank, 'en', 1, 'Dual Port RAM', port);
+    for lat = [1 2]
+        bank = sprintf('%s/Bank_%s_L%d', test.TestData.model, async, lat);
+        add_block('casper_library_delays/delay_bram_prog_dp', bank, ...
+            'ram_bits', '2', 'bram_latency', num2str(lat), 'async', async);
+        delay_bram_prog_dp_init(bank, 'ram_bits', 2, 'bram_latency', lat, 'async', async);
+        ram = [bank '/Dual Port RAM'];
+        test.verifyEqual(get_param([bank '/wr_addr'], 'start_count'), '1');
+        test.verifyEqual(get_param([bank '/wr_addr'], 'n_bits'), 'ram_bits');
+        test.verifyEqual(get_param([bank '/AddSub'], 'n_bits'), 'ram_bits');
+        test.verifyEqual(get_param(ram, 'depth'), '2^ram_bits');
+        test.verifyEqual(get_param(ram, 'write_mode_A'), 'Read Before Write');
+        test.verifyEqual(get_param(ram, 'write_mode_B'), 'Read Before Write');
+        test.verifyEqual(get_param(ram, 'en_a'), async);
+        test.verifyEqual(get_param(ram, 'en_b'), async);
+        test.verifyEqual(get_param([bank '/AddSub'], 'en'), async);
+        verify_edge(test, bank, 'Constant4', 1, 'Dual Port RAM', 6);
+        if strcmp(async, 'on')
+            verify_edge(test, bank, 'en', 1, 'wr_addr', 1);
+            verify_edge(test, bank, 'en', 1, 'AddSub', 3);
+            for port = [3 7 8]
+                verify_edge(test, bank, 'en', 1, 'Dual Port RAM', port);
+            end
+            if lat > 1
+                test.verifyEqual(get_param(ram, 'latency'), '1');
+                test.verifyEqual(get_param([bank '/dout_delay'], 'latency'), 'bram_latency - 1');
+                test.verifyEqual(get_param([bank '/dout_delay'], 'en'), 'on');
+                verify_edge(test, bank, 'Dual Port RAM', 2, 'dout_delay', 1);
+                verify_edge(test, bank, 'en', 1, 'dout_delay', 2);
+                verify_edge(test, bank, 'dout_delay', 1, 'dout', 1);
+            else
+                test.verifyEqual(get_param(ram, 'latency'), 'bram_latency');
+                test.verifyEqual(getSimulinkBlockHandle([bank '/dout_delay']), -1);
+                verify_edge(test, bank, 'Dual Port RAM', 2, 'dout', 1);
+            end
+        else
+            test.verifyEqual(get_param(ram, 'latency'), 'bram_latency');
+            test.verifyEqual(getSimulinkBlockHandle([bank '/dout_delay']), -1);
+            verify_edge(test, bank, 'Constant2', 1, 'Dual Port RAM', 3);
+            verify_edge(test, bank, 'Dual Port RAM', 2, 'dout', 1);
         end
-    else
-        verify_edge(test, bank, 'Constant2', 1, 'Dual Port RAM', 3);
     end
 end
 end
@@ -121,15 +140,23 @@ add_block('casper_library_delays/delay_wideband_prog', wide, ...
     'async', 'on', 'bram_type', 'Dual Port');
 delay_wideband_prog_init(wide, 'max_delay', 64, 'n_inputs_bits', 2, ...
     'bram_latency', 2, 'async', 'on', 'bram_type', 'Dual Port');
-% 63 needs addresses [15 16 16 16] and 64 needs [16 16 16 16].
-test.verifyEqual(get_param([wide '/delay_word'], 'n_bits'), '7');
-test.verifyEqual(get_param([wide '/bram_rd_addrs'], 'nbits'), '5');
-verify_edge(test, wide, 'delay_word', 1, 'bram_rd_addrs', 1);
+% Preserves stock 2^4 = 16-entry Dual-Port BRAM depth (nbits=4) and clips
+% commands above (16 - 2)*4 = 56 so carry lanes never wrap or collide.
+test.verifyEqual(get_param([wide '/max_delay'], 'const'), '56');
+test.verifyEqual(get_param([wide '/max_delay'], 'n_bits'), '6');
+test.verifyEqual(get_param([wide '/bram_rd_addrs'], 'nbits'), '4');
+verify_edge(test, wide, 'delay_reg', 1, 'max_delay_chk', 1);
+verify_edge(test, wide, 'max_delay', 1, 'max_delay_chk', 2);
+verify_edge(test, wide, 'max_delay_chk', 1, 'mux_delay', 1);
+verify_edge(test, wide, 'max_delay', 1, 'mux_delay', 2);
+verify_edge(test, wide, 'delay_reg', 1, 'mux_delay', 3);
+verify_edge(test, wide, 'mux_delay', 1, 'bram_rd_addrs', 1);
+verify_edge(test, wide, 'mux_delay', 1, 'shift_sel', 1);
 verify_edge(test, wide, 'bram_rd_addrs', 1, 'delay_dp0', 2);
 for k = 1:3
     adder = sprintf('AddSub%d', k);
     test.verifyEqual(get_param([wide '/' adder], 'precision'), 'User Defined');
-    test.verifyEqual(get_param([wide '/' adder], 'n_bits'), '5');
+    test.verifyEqual(get_param([wide '/' adder], 'n_bits'), '4');
     verify_edge(test, wide, adder, 1, sprintf('delay_dp%d', k), 2);
 end
 verify_edge(test, wide, 'en_delay0', 1, 'delay_sel', 2);

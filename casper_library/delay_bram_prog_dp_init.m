@@ -27,7 +27,7 @@ function delay_bram_prog_dp_init(blk, varargin)
   clog('entering delay_bram_prog_dp_init', {log_group, 'trace'});
   
   defaults = { ...
-    'drawing_revision', 2, ...
+    'drawing_revision', 3, ...
     'ram_bits', 10, ...
     'bram_latency', 2, ...
     'async', 'off'};  
@@ -56,10 +56,13 @@ function delay_bram_prog_dp_init(blk, varargin)
     reuse_block(blk, 'en', 'built-in/Inport', 'Port', '3', 'Position', [15 28 45 42]);
   end
 
-  % ram_bits describes the delay word. The registered subtraction adds
-  % one more address of separation. Start above its power-on zero, too.
+  % Keep depth = 2^ram_bits (no BRAM doubling). Starting wr_addr at 1 keeps
+  % the power-on write separated from AddSub's initial zero read address,
+  % delays 0 <= delay <= 2^ram_bits - 2 never collide on any active edge, and
+  % explicit Read Before Write on both Port A (writer) and Port B makes even
+  % the standalone all-ones command deterministic READ_FIRST (AMD UG1483/UG573).
   reuse_block(blk, 'wr_addr', 'xbsIndex_r4/Counter', ...
-    'n_bits', 'ram_bits + 1', 'start_count', '1', 'use_behavioral_HDL', 'on', 'use_rpm', 'on', ...
+    'n_bits', 'ram_bits', 'start_count', '1', 'use_behavioral_HDL', 'on', 'use_rpm', 'on', ...
     'en', async, 'Position', [75 18 110 52]);
   if strcmp(async, 'on'), 
     add_line(blk, 'en/1', 'wr_addr/1');
@@ -67,7 +70,7 @@ function delay_bram_prog_dp_init(blk, varargin)
 
   reuse_block(blk, 'AddSub', 'xbsIndex_r4/AddSub', ...
     'mode', 'Subtraction', 'latency', '1', ...
-    'precision', 'User Defined', 'n_bits', 'ram_bits + 1', 'bin_pt', '0', ...
+    'precision', 'User Defined', 'n_bits', 'ram_bits', 'bin_pt', '0', ...
     'arith_type', 'Unsigned', 'overflow', 'Wrap', 'en', async, ...
     'use_behavioral_HDL', 'on', 'use_rpm', 'on', ...
     'Position', [175 52 225 103]);
@@ -90,10 +93,21 @@ function delay_bram_prog_dp_init(blk, varargin)
     'const', '0', 'n_bits', '1', 'bin_pt', '0', ...
     'explicit_period', 'on', 'Position', [285 102 300 118]);
 
+  % VMC/SysGen Dual Port RAM only gates its first register stage with en_b;
+  % keep stage 1 in RAM and place any remaining stages in an en-gated Delay
+  % so asynchronous stalls freeze the entire pipeline (matching delay_bram).
+  use_dout_delay = strcmp(async, 'on') && (bram_latency > 1);
+  if use_dout_delay
+    ram_latency = '1';
+  else
+    ram_latency = 'bram_latency';
+  end
+
   reuse_block(blk, 'Dual Port RAM', 'xbsIndex_r4/Dual Port RAM', ...
-    'depth', '2^(ram_bits + 1)', 'initVector', '0', ...
+    'depth', '2^ram_bits', 'initVector', '0', ...
     'en_a', async, 'en_b', async, ...
-    'latency', 'bram_latency', 'write_mode_B', 'Read Before Write', ...
+    'latency', ram_latency, 'write_mode_A', 'Read Before Write', ...
+    'write_mode_B', 'Read Before Write', ...
     'optimize', 'Area', 'Position', [315 26 385 119]);
   add_line(blk, 'din/1', 'Dual Port RAM/2');
   add_line(blk, 'din/1', 'Dual Port RAM/5');
@@ -110,8 +124,18 @@ function delay_bram_prog_dp_init(blk, varargin)
   reuse_block(blk, 'Terminator', 'built-in/Terminator', 'Position', [420 40 440 60]);
   add_line(blk,'Dual Port RAM/1', 'Terminator/1');
 
-  reuse_block(blk, 'dout', 'built-in/Outport', 'Port', '1', 'Position', [415 88 445 102]);
-  add_line(blk, 'Dual Port RAM/2', 'dout/1');
+  if use_dout_delay
+    reuse_block(blk, 'dout_delay', 'xbsIndex_r4/Delay', ...
+      'latency', 'bram_latency - 1', 'en', 'on', 'reg_retiming', 'on', ...
+      'Position', [405 82 440 108]);
+    add_line(blk, 'Dual Port RAM/2', 'dout_delay/1');
+    add_line(blk, 'en/1', 'dout_delay/2');
+    reuse_block(blk, 'dout', 'built-in/Outport', 'Port', '1', 'Position', [465 88 495 102]);
+    add_line(blk, 'dout_delay/1', 'dout/1');
+  else
+    reuse_block(blk, 'dout', 'built-in/Outport', 'Port', '1', 'Position', [415 88 445 102]);
+    add_line(blk, 'Dual Port RAM/2', 'dout/1');
+  end
 
   % When finished drawing blocks and lines, remove all unused blocks.
   clean_blocks(blk);
