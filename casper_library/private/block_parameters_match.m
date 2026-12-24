@@ -17,7 +17,7 @@ for k = 1:2:numel(parameters)
     if ~isfield(dialog, field) && ~any(strcmp(field, mask_names)), return, end
     expr = get_param(block, field);
     if ischar(expected) || isstring(expected)
-        if ~strcmp(expr, expected), return, end
+        if ~(strcmp(expr, expected) || (strcmp(field, 'cnt_type') && strcmpi(expr, expected))), return, end
     else
         % VMC S-functions can consume numeric dialog expressions as text.
         if check_mask_vars && any(strcmp(field, mask_names))

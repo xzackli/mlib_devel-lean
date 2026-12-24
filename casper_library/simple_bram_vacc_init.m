@@ -130,7 +130,9 @@ if same_state(blk, state{:}) && ...
         block_parameters_match([blk '/Constant'], {'arith_type', constant_type, 'n_bits', n_bits, 'bin_pt', bin_pt}) && ...
         block_parameters_match([blk '/Adder'], {'arith_type', adder_type, 'n_bits', n_bits, 'bin_pt', bin_pt})
     if strcmp(variant, 'vacc_async')
-        if block_parameters_match([blk '/Dual Port RAM'], {'depth', depth}) && ...
+        % An early new_acc can make port B read the address being written by A.
+        if block_parameters_match([blk '/Dual Port RAM'], {'depth', depth, ...
+                'write_mode_A', 'Read Before Write', 'write_mode_B', 'Read Before Write'}) && ...
                 block_parameters_match([blk '/Constant1'], {'const', depth - 1, 'n_bits', vec_len}) && ...
                 block_parameters_match([blk '/spect_cnt2'], {'n_bits', vec_len})
             return;
@@ -154,12 +156,14 @@ end
 
 if strcmp(variant, 'vacc_async')
     if vec_len_matches
-        set_param([blk, '/Dual Port RAM'], 'depth', '2^double(vec_len)');
+        set_param([blk, '/Dual Port RAM'], 'depth', '2^double(vec_len)', ...
+            'write_mode_A', 'Read Before Write', 'write_mode_B', 'Read Before Write');
         set_param([blk, '/Constant1'], 'const', '2^double(vec_len) - 1', 'n_bits', 'double(vec_len)');
         set_param([blk, '/spect_cnt2'], 'n_bits', 'double(vec_len)');
     else
         vec_len_expr = sprintf('%.0f', vec_len);
-        set_param([blk, '/Dual Port RAM'], 'depth', sprintf('%.0f', depth));
+        set_param([blk, '/Dual Port RAM'], 'depth', sprintf('%.0f', depth), ...
+            'write_mode_A', 'Read Before Write', 'write_mode_B', 'Read Before Write');
         set_param([blk, '/Constant1'], 'const', sprintf('%.0f', depth - 1), 'n_bits', vec_len_expr);
         set_param([blk, '/spect_cnt2'], 'n_bits', vec_len_expr);
     end

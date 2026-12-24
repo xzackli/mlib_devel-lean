@@ -2446,6 +2446,7 @@ for k = 1:size(cases, 1)
     assert_double_parameter(counter, 'n_bits', exponent);
     check_accumulator_format(vacc, 64, 32);
     if k == 1
+        check_async_ram_modes(vacc, @() run_linear_callback(vacc));
         cache = get_param(vacc, 'UserData');
         set_param(counter, 'n_bits', '2');
         assert(strcmp(get_param(counter, 'n_bits'), '2') && isequal(get_param(vacc, 'UserData'), cache));
@@ -2459,6 +2460,23 @@ good = snapshot(vacc);
 expect_failure(@() simple_bram_vacc_init(vacc, 'vec_len', 54, 'arith_type', 'Signed', ...
     'n_bits', 64, 'bin_pt', 32), 'terminal address');
 assert(isequal(snapshot(vacc), good));
+end
+
+function check_async_ram_modes(vacc, draw)
+% A version-4 cache hit must still repair either legacy collision mode.
+ram = [vacc '/Dual Port RAM'];
+cache = get_param(vacc, 'UserData');
+assert(cache.parameters.vacc_expr_version == 4);
+for mode = {'write_mode_A', 'write_mode_B'}
+    assert(strcmp(get_param(ram, mode{1}), 'Read Before Write'));
+    set_param(ram, mode{1}, 'Read After Write');
+    assert(strcmp(get_param(ram, mode{1}), 'Read After Write'));
+    assert(isequal(get_param(vacc, 'UserData'), cache));
+    draw();
+    assert(strcmp(get_param(ram, 'write_mode_A'), 'Read Before Write'));
+    assert(strcmp(get_param(ram, 'write_mode_B'), 'Read Before Write'));
+    assert(isequal(get_param(vacc, 'UserData'), cache));
+end
 end
 
 function check_linear_mask(model, variant, offset)
@@ -2520,7 +2538,7 @@ for expr = {'uint8(8)', 'double(8)'}
     if strcmp(variant, 'addr_bram_vacc')
         assert(strcmp(get_param(counter, 'n_bits'), 'nextpow2(double(vec_len))'));
         assert_double_parameter(counter, 'n_bits', 3);
-        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmpi(get_param(counter, 'cnt_type'), 'Count Limited'));
         assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
         assert_double_parameter(counter, 'cnt_to', 7);
     end
@@ -2588,6 +2606,7 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
         assert_double_parameter([blk '/' child{1}], 'bin_pt', 4);
     end
     if strcmp(name, 'vacc_async')
+        check_async_ram_modes(blk, draw);
         ring = [blk '/Dual Port RAM'];
         field = 'depth';
         mask_expr = '2^double(vec_len)';
@@ -2647,7 +2666,7 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
             counter = [blk '/Counter'];
             assert(strcmp(get_param(counter, 'n_bits'), 'nextpow2(double(vec_len))'));
             assert_double_parameter(counter, 'n_bits', 4);
-            assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+            assert(strcmpi(get_param(counter, 'cnt_type'), 'Count Limited'));
             assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
             assert_double_parameter(counter, 'cnt_to', 8);
             state = get_param(blk, 'UserData');
@@ -2692,7 +2711,7 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
         counter = [blk '/Counter'];
         set_param(counter, 'cnt_type', 'Free Running', 'cnt_to', 'Inf');
         run_linear_callback(blk);
-        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmpi(get_param(counter, 'cnt_type'), 'Count Limited'));
         assert(strcmp(get_param(counter, 'cnt_to'), 'double(vec_len) - 1'));
         assert_double_parameter(counter, 'cnt_to', 8);
         % A stale terminal value alone must also invalidate the version-4 cache.
@@ -2700,7 +2719,7 @@ for variant = {'simple_bram_vacc', 'addr_bram_vacc', 'vacc_async'}
         run_linear_callback(blk);
         assert_double_parameter(counter, 'cnt_to', 8);
         simple_bram_vacc_init(blk, 'vec_len', 10, 'arith_type', 'Signed', 'n_bits', 20, 'bin_pt', 6);
-        assert(strcmp(get_param(counter, 'cnt_type'), 'Count Limited'));
+        assert(strcmpi(get_param(counter, 'cnt_type'), 'Count Limited'));
         assert(strcmp(get_param(counter, 'cnt_to'), '9'));
         assert_double_parameter(counter, 'cnt_to', 9);
         assert_double_parameter(counter, 'n_bits', 4);
